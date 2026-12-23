@@ -12,7 +12,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -22,7 +26,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
+import ui.feice.mochi.basic.*
+import ui.feice.mochi.effect.glass.*
+import androidx.compose.ui.draw.clipToBounds
+import ui.feice.mochi.navigation.MochiNavHost
+import ui.feice.mochi.navigation.rememberMochiNavigator
+import kotlinx.collections.immutable.persistentListOf
+import hk.xbu.mcdl.GlassButton as Button
+import hk.xbu.mcdl.GlassCard as Card
+import hk.xbu.mcdl.GlassDialog as AlertDialog
+import hk.xbu.mcdl.GlassField as OutlinedTextField
+import hk.xbu.mcdl.GlassIconButton as IconButton
+import hk.xbu.mcdl.GlassProgress as LinearProgressIndicator
+import hk.xbu.mcdl.GlassSecondaryButton as FilledTonalButton
+import hk.xbu.mcdl.GlassTextButton as TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -49,21 +66,6 @@ import java.util.concurrent.TimeUnit
 
 private val BASE_URL get() = SiteNodes.origin.removeSuffix("/")
 private const val BRAND = "小布のMC版本库"
-private val Blue = Color(0xFF4F9DFF)
-private val LightColors = lightColorScheme(
-    primary = Blue, onPrimary = Color(0xFF002F6C),
-    primaryContainer = Color(0xFFD4E9FF), onPrimaryContainer = Color(0xFF002F6C),
-    background = Color(0xFFF7F9FC), onBackground = Color(0xFF1A1B22),
-    surface = Color(0xFFFDFBFF), onSurface = Color(0xFF1A1B22),
-    surfaceVariant = Color(0xFFE1E2EC), onSurfaceVariant = Color(0xFF44474F)
-)
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFF8AB4FF), onPrimary = Color(0xFF002F6C),
-    primaryContainer = Color(0xFF004A77), onPrimaryContainer = Color(0xFFD4E9FF),
-    background = Color(0xFF121318), onBackground = Color(0xFFE1E2EC),
-    surface = Color(0xFF1A1B22), onSurface = Color(0xFFE1E2EC),
-    surfaceVariant = Color(0xFF44474F), onSurfaceVariant = Color(0xFFC4C6D0)
-)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -74,6 +76,9 @@ class MainActivity : ComponentActivity() {
             val systemDark = isSystemInDarkTheme()
             val preferences = remember { getSharedPreferences("appearance", Context.MODE_PRIVATE) }
             var theme by rememberSaveable { mutableStateOf(preferences.getString("theme", "system") ?: "system") }
+            var monet by rememberSaveable { mutableStateOf(preferences.getBoolean("wallpaper_monet", false)) }
+            var paletteName by rememberSaveable { mutableStateOf(preferences.getString("wallpaper_palette", null)) }
+            val palette = MonetPalette.fromPreference(paletteName)
             val dark = if (theme == "system") systemDark else theme == "dark"
             SideEffect {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
@@ -81,11 +86,21 @@ class MainActivity : ComponentActivity() {
                     isAppearanceLightNavigationBars = !dark
                 }
             }
-            MaterialTheme(colorScheme = if (dark) DarkColors else LightColors) {
-                McdlApp(theme = theme, onTheme = {
-                    theme = it
-                    preferences.edit().putString("theme", it).apply()
-                })
+            McdlGlassTheme(dark, monet, palette) {
+                MochiNavHost(rememberMochiNavigator("versions")) {
+                GlassBackdrop {
+                    McdlApp(theme = theme, onTheme = {
+                        theme = it
+                        preferences.edit().putString("theme", it).apply()
+                    }, monet = monet, onMonet = {
+                        monet = it
+                        preferences.edit().putBoolean("wallpaper_monet", it).apply()
+                    }, palette = palette, onPalette = {
+                        paletteName = it.name
+                        preferences.edit().putString("wallpaper_palette", it.name).apply()
+                    })
+                }
+                }
             }
         }
     }
@@ -275,10 +290,10 @@ class McdlViewModel : ViewModel() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun McdlApp(
+internal fun McdlApp(
     theme: String, onTheme: (String) -> Unit,
+    monet: Boolean, onMonet: (Boolean) -> Unit, palette: MonetPalette, onPalette: (MonetPalette) -> Unit,
     vm: McdlViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
 ) {
     var section by rememberSaveable { mutableStateOf(Section.HOME) }
@@ -290,7 +305,11 @@ fun McdlApp(
     var picked by remember { mutableStateOf<Pair<Section, Version>?>(null) }
     var verification by remember { mutableStateOf<DownloadMeta?>(null) }
     val context = LocalContext.current
-    AnnouncementDialog(vm.data?.announcement.orEmpty())
+    val announcementVisible = AnnouncementDialog(vm.data?.announcement.orEmpty(), enabled = picked == null && verification == null)
+    AutomaticAppUpdatePrompt(canShow = !announcementVisible && !vm.loading && picked == null && verification == null) {
+        settingsPage = false
+        downloadCenter = true
+    }
     picked?.let { (target, version) -> PackagePicker(target, version, onSelect = { picked = null; verification = it }, onClose = { picked = null }) }
     verification?.let { meta -> DownloadVerification(meta, onClose = { verification = null }, onStarted = { verification = null; downloadCenter = true }) }
     val openPage: (String) -> Unit = { openPublicLink(context, it) }
@@ -305,77 +324,59 @@ fun McdlApp(
         }
     }
     BackHandler(enabled = settingsPage || downloadCenter || section != Section.HOME) { navigate(Section.HOME) }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        BrandBlock(vm.data?.brandIcon.orEmpty())
-                        Column {
-                            Text(vm.data?.title ?: BRAND, fontWeight = FontWeight.Bold, fontSize = 20.sp, maxLines = 1)
-                            Text(vm.data?.subtitle.orEmpty().ifBlank { "小布 · Minecraft" }, style = MaterialTheme.typography.labelSmall, maxLines = 1,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                },
-                actions = {
-                    Box {
-                        IconButton(onClick = { themeMenu = true }) { Icon(Icons.Default.Contrast, "切换深浅主题") }
-                        DropdownMenu(expanded = themeMenu, onDismissRequest = { themeMenu = false }) {
-                            listOf("system" to "跟随系统", "light" to "浅色主题", "dark" to "深色主题").forEach { (value, label) ->
-                                DropdownMenuItem(text = { Text(label + if (theme == value) " · 当前" else "") },
-                                    onClick = { onTheme(value); themeMenu = false })
-                            }
-                        }
-                    }
-                    IconButton(onClick = { settingsPage = true; downloadCenter = false }) { Icon(Icons.Default.Settings, "设置") }
-                    IconButton(onClick = { settingsPage = false; downloadCenter = true }) { Icon(Icons.Default.Download, "下载中心") }
-                    IconButton(onClick = vm::reload, enabled = !vm.loading) { Icon(Icons.Default.Refresh, "刷新版本") }
-                }
-            )
-        },
-        bottomBar = {
-            NavigationBar {
-                listOf("home" to "首页", "be" to "客户端", "bds" to "服务端", "about" to "关于").forEach { (key, label) ->
-                    val selected = when (key) {
-                        "home" -> section == Section.HOME
-                        "about" -> section == Section.ABOUT
-                        else -> section.route.startsWith("/$key/")
-                    }
-                    NavigationBarItem(selected = selected && !downloadCenter && !settingsPage, onClick = {
-                        navigate(when (key) {
-                            "home" -> Section.HOME
-                            "about" -> Section.ABOUT
-                            "be" -> if (beta) Section.BE_BETA else Section.BE_STABLE
-                            else -> if (beta) Section.BDS_BETA else Section.BDS_STABLE
-                        })
-                    }, icon = {
-                        Icon(when (key) {
-                            "home" -> Icons.Default.Home
-                            "about" -> Icons.Default.Info
-                            "be" -> Icons.Default.PhoneAndroid
-                            else -> Icons.Default.Storage
-                        }, null)
-                    }, label = { Text(label) })
-                }
-                NavigationBarItem(selected = downloadCenter && !settingsPage, onClick = { settingsPage = false; downloadCenter = true }, icon = { Icon(Icons.Default.Download, null) }, label = { Text("下载") })
+    val pageBackdrop = rememberMochiBackdrop()
+    val navIndex by remember { derivedStateOf { when {
+        downloadCenter && !settingsPage -> 4
+        section == Section.HOME -> 0
+        section == Section.ABOUT -> 3
+        category == "bds" -> 2
+        else -> 1
+    } } }
+    fun activateTab(index: Int) {
+        if (index == 4) { settingsPage = false; downloadCenter = true }
+        else navigate(when (index) {
+            0 -> Section.HOME
+            1 -> if (beta) Section.BE_BETA else Section.BE_STABLE
+            2 -> if (beta) Section.BDS_BETA else Section.BDS_STABLE
+            else -> Section.ABOUT
+        })
+    }
+    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().mochiBackdropSource(pageBackdrop).safeDrawingPaddingForSides()) {
+        Row(Modifier.statusBarsPadding().padding(horizontal = 12.dp, vertical = 6.dp).fillMaxWidth()
+            .glassPane(GlassPillShape).heightIn(min = 60.dp).padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            BrandBlock(vm.data?.brandIcon.orEmpty())
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                Text(vm.data?.title ?: BRAND, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(vm.data?.subtitle.orEmpty().ifBlank { "Minecraft 版本索引" }, style = GlassTheme.typography.labelSmall,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = GlassTheme.colorScheme.onSurfaceVariant)
             }
+            val themes = listOf("system", "light", "dark")
+            MochiIconDropdown(themeMenu, { themeMenu = it },
+                persistentListOf(MochiItem("跟随系统"), MochiItem("浅色主题"), MochiItem("深色主题")),
+                onItemClick = { onTheme(themes[it]); themeMenu = false }, selectedIndex = themes.indexOf(theme)) {
+                Icon(Icons.Default.Contrast, "切换深浅主题")
+            }
+            IconButton(onClick = { settingsPage = true; downloadCenter = false }) { Icon(Icons.Default.Settings, "设置") }
+            IconButton(onClick = vm::reload, enabled = !vm.loading) { Icon(Icons.Default.Refresh, "刷新版本") }
         }
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        val dockSpace = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 88.dp
+        CompositionLocalProvider(LocalDockSpace provides dockSpace) {
+        Column(Modifier.fillMaxWidth().weight(1f)) {
             if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (vm.error.isNotEmpty() && vm.data != null) {
-                Text(vm.error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.error)
+                Text(vm.error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = GlassTheme.colorScheme.error)
             }
             when {
-                settingsPage -> SettingsPage(vm)
+                settingsPage -> SettingsPage(vm, monet, onMonet, palette, onPalette)
                 downloadCenter -> DownloadPage(onRetry = { verification = it })
                 section == Section.ABOUT -> About(vm.data, openPage)
                 vm.data == null && vm.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("正在加载公开版本信息…") }
                 vm.data == null -> Column(
                     Modifier.fillMaxSize().padding(24.dp), Arrangement.Center, Alignment.CenterHorizontally
                 ) {
-                    Icon(Icons.Default.CloudOff, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.Default.CloudOff, null, Modifier.size(48.dp), tint = GlassTheme.colorScheme.primary)
                     Spacer(Modifier.height(16.dp))
                     Text(vm.error.ifBlank { "暂时没有版本数据" })
                     Button(onClick = vm::reload, modifier = Modifier.padding(top = 16.dp)) { Text("重新加载") }
@@ -385,22 +386,32 @@ fun McdlApp(
                 else -> {
                     val sections = if (category == "bds") listOf(Section.BDS_STABLE, Section.BDS_BETA)
                         else listOf(Section.BE_STABLE, Section.BE_BETA)
-                    TabRow(selectedTabIndex = if (beta) 1 else 0) {
-                        sections.forEachIndexed { index, target ->
-                            Tab(selected = section == target, onClick = { navigate(target) }, text = { Text(if (index == 0) "正式版" else "测试版") })
-                        }
-                    }
+                    MochiSegmentedControl(selectedIndex = sections.indexOf(section).coerceAtLeast(0),
+                        onSelect = { navigate(sections[it]) }, items = persistentListOf("正式版", "测试版"),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
                     key(section) { VersionList(section, vm.data!!.versions(section), openPage, selectDownload) }
                 }
             }
         }
+        }
+    }
+        MochiTabBar(selectedIndex = navIndex, onSelect = ::activateTab, onReselect = ::activateTab,
+            items = persistentListOf(MochiTabItem("首页", Icons.Default.Home), MochiTabItem("客户端", Icons.Default.PhoneAndroid),
+                MochiTabItem("服务端", Icons.Default.Storage), MochiTabItem("关于", Icons.Default.Info), MochiTabItem("下载", Icons.Default.Download)),
+            modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 480.dp).fillMaxWidth(),
+            backdrop = pageBackdrop, material = Frosted)
     }
 }
 
 @Composable
+private fun Modifier.safeDrawingPaddingForSides(): Modifier =
+    windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+
+@Composable
 private fun BrandBlock(icon: String = "") {
-    Box(Modifier.size(40.dp).background(Blue, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-        Text("MC", color = Color(0xFF002F6C), fontWeight = FontWeight.ExtraBold)
+    val logoShape = RoundedCornerShape(13.dp)
+    Box(Modifier.size(36.dp).glassPane(logoShape, accent = true).clip(logoShape), contentAlignment = Alignment.Center) {
+        Text("MC", color = GlassTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.ExtraBold)
         publicUrl(icon)?.let { AsyncImage(model = it, contentDescription = "网站标志", modifier = Modifier.fillMaxSize()) }
     }
 }
@@ -410,11 +421,11 @@ private fun Home(data: AppData, navigate: (Section) -> Unit, openPage: (String) 
     var composing by remember { mutableStateOf(false) }
     var replyTo by remember { mutableStateOf<PublicComment?>(null) }
     if (composing) CommentForm(replyTo, onClose = { composing = false }, onSuccess = { composing = false; vm.reloadComments() })
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    LazyColumn(contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + LocalDockSpace.current), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
-            Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer), shape = RoundedCornerShape(24.dp)) {
+            Card(featured = true, shape = RoundedCornerShape(30.dp)) {
                 Column(Modifier.fillMaxWidth().padding(22.dp)) {
-                    Text("MINECRAFT BEDROCK", style = MaterialTheme.typography.labelMedium)
+                    Text("MINECRAFT BEDROCK", style = GlassTheme.typography.labelMedium)
                     Text(data.title, Modifier.padding(vertical = 10.dp), fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
                     Markdown(data.subtitle.ifBlank { "发现基岩版与 BDS 服务端的历史和最新版本" })
                     Button(onClick = { navigate(Section.BE_STABLE) }, modifier = Modifier.padding(top = 18.dp)) { Text("浏览基岩版") }
@@ -428,11 +439,11 @@ private fun Home(data: AppData, navigate: (Section) -> Unit, openPage: (String) 
                 Column(Modifier.fillMaxWidth().padding(18.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(section.label, fontWeight = FontWeight.Bold)
-                        Text("${versions.size} 个版本", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${versions.size} 个版本", color = GlassTheme.colorScheme.onSurfaceVariant)
                     }
                     Text(versions.firstOrNull()?.version ?: "暂无版本", Modifier.padding(top = 12.dp), fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    Text("查看版本列表 →", Modifier.padding(top = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        fontWeight = FontWeight.Bold, color = GlassTheme.colorScheme.primary)
+                    Text("查看版本列表 →", Modifier.padding(top = 6.dp), color = GlassTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -450,7 +461,7 @@ private fun Home(data: AppData, navigate: (Section) -> Unit, openPage: (String) 
             }
             Button(onClick = { replyTo = null; composing = true }) { Text("发表评论") }
             if (vm.commentsLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (vm.commentsError.isNotBlank()) Text(vm.commentsError, color = MaterialTheme.colorScheme.error)
+            if (vm.commentsError.isNotBlank()) Text(vm.commentsError, color = GlassTheme.colorScheme.error)
             if (!vm.commentsLoading && vm.commentsError.isBlank() && vm.comments.isEmpty()) Text("暂无评论")
         }
         items(vm.comments) { comment ->
@@ -460,7 +471,7 @@ private fun Home(data: AppData, navigate: (Section) -> Unit, openPage: (String) 
                         publicUrl(comment.avatar)?.let { AsyncImage(model = it, contentDescription = "评论头像", modifier = Modifier.size(32.dp)) }
                         Text((if (comment.reply) "回复 · " else "") + comment.nickname, fontWeight = FontWeight.Bold)
                     }
-                    Text(comment.createdAt, style = MaterialTheme.typography.labelSmall)
+                    Text(comment.createdAt, style = GlassTheme.typography.labelSmall)
                     Markdown(comment.content)
                     TextButton(enabled = comment.id.isNotBlank(), onClick = { replyTo = comment; composing = true }) { Text("回复") }
                 }
@@ -472,10 +483,10 @@ private fun Home(data: AppData, navigate: (Section) -> Unit, openPage: (String) 
 
 @Composable
 private fun About(data: AppData?, openPage: (String) -> Unit) {
-    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+    LazyColumn(contentPadding = PaddingValues(start = 20.dp, top = 20.dp, end = 20.dp, bottom = 20.dp + LocalDockSpace.current), verticalArrangement = Arrangement.spacedBy(18.dp)) {
         item { BrandBlock(data?.brandIcon.orEmpty()) }
         item { Text("关于版本库", fontSize = 28.sp, fontWeight = FontWeight.ExtraBold) }
-        item { Text(data?.title ?: BRAND, style = MaterialTheme.typography.titleLarge) }
+        item { Text(data?.title ?: BRAND, style = GlassTheme.typography.titleLarge) }
         item { PublicTextCard("关于站长", data?.aboutOwner.orEmpty()) }
         item { PublicTextCard("Minecraft 名称", data?.aboutMcName.orEmpty()) }
         item { PublicLinesCard("声明", data?.aboutStatement.orEmpty(), numbered = true) }
@@ -484,13 +495,13 @@ private fun About(data: AppData?, openPage: (String) -> Unit) {
             Icon(Icons.AutoMirrored.Filled.OpenInNew, null); Spacer(Modifier.width(8.dp)); Text("访问原站")
         } }
         item { AppUpdateControl() }
-        item { Text("Android · ${BuildConfig.VERSION_NAME}", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        item { Text("Android · ${BuildConfig.VERSION_NAME}", color = GlassTheme.colorScheme.onSurfaceVariant) }
         item {
             Text(
                 "粤ICP备2026092731号-2A",
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = GlassTheme.typography.bodySmall,
+                color = GlassTheme.colorScheme.onSurfaceVariant,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
         }
@@ -521,17 +532,18 @@ private fun VersionList(section: Section, versions: List<Version>, openPage: (St
             Text(if (section.route.startsWith("/bds/")) "服务端实用工具" else "客户端实用工具")
         }
         OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-            label = { Text("搜索版本号 / 日期") }, singleLine = true, shape = RoundedCornerShape(16.dp),
+            label = { Text("搜索版本号 / 日期") }, singleLine = true,
             leadingIcon = { Icon(Icons.Default.Search, null) }, trailingIcon = {
                 if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Close, "清空搜索") }
             })
-        Text("${shown.size} / ${versions.size} 个版本", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+        Text("${shown.size} / ${versions.size} 个版本", color = GlassTheme.colorScheme.onSurfaceVariant, style = GlassTheme.typography.labelMedium)
         Box(Modifier.weight(1f)) {
-        LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(top = 12.dp, bottom = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        LazyColumn(Modifier.fillMaxSize().clipToBounds(), state = state, contentPadding = PaddingValues(top = 12.dp, bottom = 20.dp + LocalDockSpace.current), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (shown.isEmpty()) item { Text(if (versions.isEmpty()) "当前分类暂无版本" else "没有匹配版本，试试其他版本号或日期。", Modifier.padding(vertical = 24.dp)) }
             items(shown) { version -> VersionCard(section, version, openPage, selectDownload) }
         }
-        if (showTop) FloatingActionButton(onClick = { scope.launch { state.animateScrollToItem(0) } }, modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
+        if (showTop) IconButton(onClick = { scope.launch { state.animateScrollToItem(0) } },
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 8.dp + LocalDockSpace.current)) {
             Icon(Icons.Default.ArrowUpward, "回到顶部")
         }
         }
@@ -541,16 +553,16 @@ private fun VersionList(section: Section, versions: List<Version>, openPage: (St
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VersionCard(section: Section, version: Version, openPage: (String) -> Unit, selectDownload: (Section, Version) -> Unit) {
-    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+    Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp)) {
             Text(version.version, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-            if (version.date.isNotBlank()) Text(version.date, Modifier.padding(top = 4.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (version.date.isNotBlank()) Text(version.date, Modifier.padding(top = 4.dp), color = GlassTheme.colorScheme.onSurfaceVariant)
             if (version.platforms.isNotEmpty()) FlowRow(
                 Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 version.platforms.forEach { platform ->
-                    Surface(color = MaterialTheme.colorScheme.secondaryContainer, contentColor = MaterialTheme.colorScheme.onSecondaryContainer, shape = RoundedCornerShape(8.dp)) {
-                        Text(platform, Modifier.padding(horizontal = 10.dp, vertical = 5.dp), style = MaterialTheme.typography.labelMedium)
+                    Box(Modifier.glassPane(GlassPillShape, accent = true)) {
+                        Text(platform, Modifier.padding(horizontal = 10.dp, vertical = 5.dp), style = GlassTheme.typography.labelMedium)
                     }
                 }
             }
@@ -574,7 +586,7 @@ private fun PublicTextCard(title: String, text: String) {
     if (text.isBlank()) return
     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(title, style = GlassTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Markdown(text)
         }
     }
@@ -584,10 +596,9 @@ private fun PublicTextCard(title: String, text: String) {
 private fun PublicLinksCard(title: String, text: String, openPage: (String) -> Unit, quads: Boolean = false) {
     if (text.isBlank()) return
     val pairs = parsePairs(text)
-    val mine = pairs.indexOfFirst { publicUrl(it.second)?.let { url -> Uri.parse(url).host == "mcdl.xbu.hk" } == true }.let { if (it < 0) 0 else it }
     Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(title, style = GlassTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             parseQuads(text).forEachIndexed { index, parts ->
                 val name = if (quads) parts[0] else pairs[index].first
                 val target = if (quads) parts[1] else pairs[index].second
@@ -595,7 +606,6 @@ private fun PublicLinksCard(title: String, text: String, openPage: (String) -> U
                     if (quads) publicUrl(parts[2])?.let { AsyncImage(it, null, Modifier.size(32.dp)) }
                     Markdown(name, Modifier.weight(1f))
                     publicUrl(target)?.let { url -> TextButton(onClick = { openPage(url) }) { Text("访问") } }
-                    if (title == "本站地址" && index == mine) Text("本站", color = MaterialTheme.colorScheme.primary)
                 }
                 if (quads && parts[3].isNotBlank()) Markdown(parts[3])
             }
@@ -616,7 +626,7 @@ private fun PublicLinesCard(title: String, text: String, numbered: Boolean = fal
     }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text(title, style = GlassTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             parseLines(text).forEachIndexed { i, line ->
                 Row { Text(if (numbered) "${i + 1}. " else "• "); Markdown(line, Modifier.weight(1f)) }
             }
@@ -629,7 +639,7 @@ private fun ArchitectureCard(text: String) {
     if (text.isBlank()) return
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("架构说明", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Text("架构说明", style = GlassTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             Row { Text("架构", Modifier.weight(1f)); Text("适用情况", Modifier.weight(2f)) }
             parsePairs(text).forEach { (arch, description) ->
                 HorizontalDivider()
@@ -655,7 +665,7 @@ internal fun parseContacts(text: String): List<ContactEntry> {
 private fun ContactCard(text: String) {
     val context = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("联系方式", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Text("联系方式", style = GlassTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         parseContacts(text).forEach { contact ->
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
@@ -686,14 +696,14 @@ private fun ContactCard(text: String) {
 }
 
 @Composable
-private fun AnnouncementDialog(text: String) {
-    if (text.isBlank()) return
+private fun AnnouncementDialog(text: String, enabled: Boolean): Boolean {
+    if (text.isBlank() || !enabled) return false
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("announcements", Context.MODE_PRIVATE) }
     val hash = remember(text) { MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) } }
     var dismissed by rememberSaveable(hash) { mutableStateOf(false) }
     var suppress by rememberSaveable(hash) { mutableStateOf(false) }
-    if (dismissed || prefs.getString("suppressedHash", null) == hash) return
+    if (dismissed || prefs.getString("suppressedHash", null) == hash) return false
     fun dismiss() {
         if (suppress) prefs.edit().putString("suppressedHash", hash).apply()
         else prefs.edit().remove("suppressedHash").apply()
@@ -708,6 +718,7 @@ private fun AnnouncementDialog(text: String) {
             }
         }
     }, confirmButton = { TextButton(onClick = { dismiss() }) { Text("我知道了") } })
+    return true
 }
 
 

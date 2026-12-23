@@ -94,10 +94,14 @@ internal class FileTransfer(private val client: OkHttpClient = OkHttpClient.Buil
                 throw TransferFailure("文件版本或续传范围变化；保留暂存文件，请重新创建下载", "RESOURCE_CHANGED")
             return total.toLong()
         }
+        var useParallel = threads > 1
+        fun shouldFallback(error: IOException): Boolean = error !is TransferFailure ||
+            error.errorCode in setOf("RANGE_UNSUPPORTED", "HTTP_416", "HTTP_429")
         for (currentRetry in 0..retries) {
             val retry = DownloadRetry(currentRetry, retries)
             val attempt = retry.attempt
             try {
+              while (true) {
                 checkTime()
                 if (info.validator.isEmpty() && file.length() > 0) RandomAccessFile(file, "rw").use { it.setLength(0) }
                 val offset = file.length()
@@ -113,13 +117,19 @@ internal class FileTransfer(private val client: OkHttpClient = OkHttpClient.Buil
                     info = ResumeInfo(finalUrl, response.header("ETag").orEmpty().takeUnless { it.startsWith("W/") }.orEmpty(),
                         response.header("Last-Modified").orEmpty(), total)
                     metadata(info, response.header("Content-Disposition"), response.header("Content-Type")?.substringBefore(';'))
-                    var parallel = threads > 1 && total > 1 && info.validator.isNotEmpty() && response.header("Accept-Ranges").equals("bytes", true)
-                    if (!parallel && threads > 1 && total > 1 && info.validator.isNotEmpty()) {
-                        // 不少网盘支持Range却不返回Accept-Ranges，使用实际206响应确认。
-                        val (probe, _) = request(info.url, 0L, 0L)
-                        probe.use {
-                            validate(probe)
-                            if (probe.code == 206) { range(probe, 0L, 0L); parallel = true }
+                    var parallel = useParallel && total > 1 && info.validator.isNotEmpty() && response.header("Accept-Ranges").equals("bytes", true)
+                    if (!parallel && useParallel && total > 1 && info.validator.isNotEmpty()) {
+                        // A failed capability probe must not discard the usable response already open.
+                        try {
+                            val (probe, _) = request(info.url, 0L, 0L)
+                            probe.use {
+                                validate(probe)
+                                if (probe.code == 206) { range(probe, 0L, 0L); parallel = true }
+                            }
+                        } catch (e: IOException) {
+                            checkTime()
+                            if (!shouldFallback(e)) throw e
+                            useParallel = false
                         }
                     }
                     if (!parallel) {
@@ -200,13 +210,21 @@ internal class FileTransfer(private val client: OkHttpClient = OkHttpClient.Buil
                                     calls.forEach { it.cancel() }
                                     // 等线程结束后再清理，避免仍在写入的分块失去归属。
                                     pool.shutdownNow()
-                                    pool.awaitTermination(40, TimeUnit.SECONDS)
+                                    if (!pool.awaitTermination(40, TimeUnit.SECONDS)) {
+                                        throw TransferFailure("分块线程尚未退出，已停止下载", "WORKERS_NOT_STOPPED")
+                                    }
                                     calls.clear()
                                     parts.forEach { it.first.delete() }
                                 }
                             }
                         } catch (e: java.util.concurrent.ExecutionException) {
-                            throw (e.cause as? IOException ?: IOException("分块下载失败", e.cause))
+                            checkTime()
+                            val cause = e.cause as? IOException ?: throw (e.cause ?: e)
+                            if (!shouldFallback(cause)) throw cause
+                            useParallel = false
+                            // Only the contiguous, committed prefix is safe to keep.
+                            progress(file.length(), total, attempt)
+                            continue
                         }
                     }
                 }
@@ -214,6 +232,7 @@ internal class FileTransfer(private val client: OkHttpClient = OkHttpClient.Buil
                 if (file.length() == 0L) throw TransferFailure("文件为空")
                 progress(file.length(), file.length(), attempt)
                 return
+              }
             } catch (e: TransferFailure) {
                 if (e.errorCode != "CANCELLED") failure(retry)
                 throw e

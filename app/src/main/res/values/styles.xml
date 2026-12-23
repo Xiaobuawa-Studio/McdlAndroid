@@ -1,9 +1,10 @@
 <resources>
     <style name="Theme.Mcdl" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorAccent">#4F9DFF</item>
-        <item name="android:navigationBarColor">#F7F9FC</item>
-        <item name="android:statusBarColor">#F7F9FC</item>
+        <item name="android:colorAccent">#007AFF</item>
+        <item name="android:windowBackground">#F2F2F7</item>
+        <item name="android:navigationBarColor">#F2F2F7</item>
+        <item name="android:statusBarColor">#F2F2F7</item>
         <item name="android:windowLightStatusBar">true</item>
     </style>
 </resources>

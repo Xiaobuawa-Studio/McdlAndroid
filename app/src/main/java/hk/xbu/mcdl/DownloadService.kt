@@ -75,7 +75,10 @@ class DownloadService : Service() {
         var lastTime = SystemClock.elapsedRealtime()
         var lastBytes = DownloadStore.stage(this, id).length()
         var lastLiveTime = 0L
+        var previousBytes = lastBytes
         var currentSpeed = 0L
+        var refreshStatusOnData = false
+        var phase = "TRANSFER"
         try {
             val row = DownloadStore.row(this, id) ?: return
             if (row.optInt("status") != 2 || stopping) transfer.cancel()
@@ -87,6 +90,20 @@ class DownloadService : Service() {
                     }
                 }, { bytes, total, attempt ->
                     val now = SystemClock.elapsedRealtime()
+                    val rolledBack = bytes < previousBytes
+                    previousBytes = bytes
+                    if (rolledBack || refreshStatusOnData) {
+                        currentSpeed = 0
+                        lastTime = now
+                        lastBytes = bytes
+                        lastLiveTime = 0
+                        refreshStatusOnData = false
+                        DownloadStore.update(this, id) {
+                            if (it.optInt("status") == 2 && !stopping) it.put("bytes", bytes).put("total", total)
+                                .put("speed", 0).put("currentRetry", attempt - 1)
+                                .put("detail", "下载中 · ${DownloadRetry(attempt - 1, settings.retries).progressText}")
+                        }
+                    }
                     if (now - lastLiveTime >= 80 || bytes == total) {
                         if (!stopping) DownloadStore.publishProgress(id, bytes, total, currentSpeed)
                         lastLiveTime = now
@@ -99,18 +116,25 @@ class DownloadService : Service() {
                                 .put("currentRetry", attempt - 1)
                                 .put("detail", "下载中 · ${DownloadRetry(attempt - 1, settings.retries).progressText}")
                         }
-                        if (!stopping) getSystemService(NotificationManager::class.java).notify(NOTIFICATION,
-                            notification("${transfers.size} 个文件下载中 · ${bytes / 1024} KB · ${speed / 1024} KB/s", id))
+                        if (!stopping) runCatching {
+                            getSystemService(NotificationManager::class.java).notify(NOTIFICATION,
+                                notification("${transfers.size} 个文件下载中 · ${bytes / 1024} KB · ${speed / 1024} KB/s", id))
+                        }.onFailure { android.util.Log.w("McdlDownload", "notification=${it.javaClass.simpleName}") }
                         lastTime = now; lastBytes = bytes
                     }
                 }, { retry ->
+                    refreshStatusOnData = true
+                    currentSpeed = 0
+                    val committed = DownloadStore.stage(this, id).length()
+                    if (!stopping) DownloadStore.publishProgress(id, committed, DownloadStore.row(this, id)?.optLong("total", -1L) ?: -1L, 0)
                     DownloadStore.update(this, id) {
                         if (it.optInt("status") == 2 && !stopping) it.put("currentRetry", retry.currentRetry)
-                            .put("speed", 0).put("detail", retry.failureText)
+                            .put("bytes", committed).put("speed", 0).put("detail", retry.failureText)
                     }
                 })
             val completed = DownloadStore.row(this, id) ?: return
             if (completed.optInt("status") != 2 || stopping) throw TransferFailure("任务已停止")
+            phase = "OUTPUT"
             DownloadStore.output(this, id, completed.optString("disposition"), completed.getString("url"), completed.optString("fileMime")).use { sink ->
                 DownloadStore.stage(this, id).inputStream().use { source ->
                     val buffer = ByteArray(64 * 1024)
@@ -120,12 +144,24 @@ class DownloadService : Service() {
                     }
                 }
             }
+            phase = "PUBLISH"
             synchronized(lock) { DownloadStore.complete(this, id) }
         } catch (e: Exception) {
-            runCatching { DownloadStore.deleteOwnedFile(this, id) }
+            val kind = e.javaClass.simpleName.ifBlank { "Exception" }
+            val detail = when {
+                e is TransferFailure -> e.message ?: "下载失败"
+                phase == "OUTPUT" -> "下载已接收，写入目标目录失败；请检查下载目录权限和剩余空间"
+                phase == "PUBLISH" -> "文件已写入，但保存完成状态失败；请检查存储后继续"
+                e is java.io.IOException -> "下载暂存文件读写失败；请检查手机内部存储空间"
+                else -> "下载过程中发生内部错误"
+            }
+            val code = (e as? TransferFailure)?.errorCode ?: "${phase}_$kind"
+            // Do not log messages or URLs: they may include temporary download credentials.
+            android.util.Log.w("McdlDownload", "phase=$phase code=$code at=${e.stackTrace.firstOrNull()?.let { "${it.className}.${it.methodName}:${it.lineNumber}" }.orEmpty()}")
+            if (phase == "OUTPUT") runCatching { DownloadStore.deleteOwnedFile(this, id) }
             DownloadStore.update(this, id) {
-                if (it.optInt("status") !in listOf(4, -1)) it.put("status", 16).put("errorCode", (e as? TransferFailure)?.errorCode ?: "STORAGE_OR_INTERNAL")
-                    .put("detail", if (e is TransferFailure) e.message else "下载或文件写入失败，请检查网络、权限与空间")
+                if (it.optInt("status") !in listOf(4, -1)) it.put("status", 16).put("errorCode", code)
+                    .put("detail", detail)
                 it.put("speed", 0).put("bytes", DownloadStore.stage(this, id).length())
             }
         } finally {

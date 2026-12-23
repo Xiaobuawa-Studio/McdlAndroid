@@ -141,6 +141,36 @@ class FileTransferTest {
             }
         }
     }
+    @Test fun truncatedParallelChunkFallsBackWithoutConsumingRetry() = fixture { file ->
+        val attempts = mutableListOf<Int>()
+        val failures = mutableListOf<DownloadRetry>()
+        Server { count, s ->
+            val etag = "ETag: \"v1\"\r\nAccept-Ranges: bytes\r\n"
+            if (count == 2) respond(s, "206 Partial Content", etag + "Content-Range: bytes 0-7/8\r\n", "data", 8)
+            else respond(s, headers = etag, body = "datamore")
+        }.use { server ->
+            FileTransfer().download(file, ResumeInfo(server.url), 0, 4, { _, _, _ -> },
+                { _, _, attempt -> attempts += attempt }, { failures += it })
+            assertEquals("datamore", file.readText())
+            assertEquals(3, server.requests.size)
+            assertTrue(server.requests[1].contains("Range: bytes=0-7"))
+            assertFalse(server.requests[2].contains("Range:"))
+            assertTrue(attempts.isNotEmpty() && attempts.all { it == 1 })
+            assertTrue(failures.isEmpty())
+        }
+    }
+
+    @Test fun probeFailureKeepsTheExistingDownloadResponse() = fixture { file ->
+        Server { count, s ->
+            if (count == 2) respond(s, "503 Service Unavailable", body = "")
+            else respond(s, headers = "ETag: \"v1\"\r\n", body = "datamore")
+        }.use { server ->
+            FileTransfer().download(file, ResumeInfo(server.url), 0, 4, { _, _, _ -> }, { _, _, _ -> })
+            assertEquals("datamore", file.readText())
+            assertEquals(2, server.requests.size)
+        }
+    }
+
     @Test fun parallelRangeMergesInOrder() = fixture { file ->
         Server { count, s ->
             if (count == 1) respond(s, headers = "ETag: \"v1\"\r\nAccept-Ranges: bytes\r\n")

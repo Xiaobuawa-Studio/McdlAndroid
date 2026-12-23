@@ -14,9 +14,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
+import hk.xbu.mcdl.GlassCard as Card
+import hk.xbu.mcdl.GlassDialog as AlertDialog
+import hk.xbu.mcdl.GlassProgress as LinearProgressIndicator
+import hk.xbu.mcdl.GlassTextButton as TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -34,6 +39,7 @@ data class PackageOption(val arch: String, val platform: String, val labels: Lis
 
 @Composable
 internal fun PackagePicker(section: Section, version: Version, onSelect: (DownloadMeta) -> Unit, onClose: () -> Unit) {
+    CarrierPrompt(onSwitch = onClose)
     var platform by remember { mutableStateOf<PackageOption?>(null) }
     AlertDialog(onDismissRequest = onClose, title = { Text("${version.version} · 选择${if (platform == null) "平台" else "变体"}") }, text = {
         Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
@@ -103,7 +109,7 @@ internal fun DownloadVerification(meta: DownloadMeta, onClose: () -> Unit, onSta
             }
             if (busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("正在验证授权并创建下载任务，请勿重复操作。") }
             if (error.isNotEmpty()) {
-                Text(error, color = MaterialTheme.colorScheme.error)
+                Text(error, color = GlassTheme.colorScheme.error)
                 TextButton(onClick = { error = ""; attempt++ }) { Text("重新验证并重试") }
             }
         }
@@ -119,24 +125,120 @@ private fun size(bytes: Long): String = when {
 }
 
 @Composable
+private fun DownloadTransferCard(title: String, status: String, rate: String, progress: Float?, active: Boolean) {
+    // Same Mochi task-card tokens and progress components, but no animated title/status.
+    val defaults = ui.feice.mochi.basic.MochiTaskProgressCardDefaults
+    val colors = defaults.colors()
+    val theme = ui.feice.mochi.theme.MochiTheme
+    ui.feice.mochi.basic.MochiSurface(shape = theme.shapes.extraLarge, modifier = Modifier.fillMaxWidth(),
+        color = colors.container, contentColor = colors.title) {
+        Column(Modifier.fillMaxWidth().padding(defaults.Padding), verticalArrangement = Arrangement.spacedBy(defaults.Spacing)) {
+            Column(verticalArrangement = Arrangement.spacedBy(defaults.DetailSpacing)) {
+                Text(title, color = colors.title, style = theme.textStyles.body, maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                Text(status, color = colors.detail, style = theme.textStyles.subhead)
+                Text(rate, color = colors.detail, style = theme.textStyles.subhead)
+            }
+            if (progress == null) {
+                ui.feice.mochi.basic.MochiProgressBar(Modifier.fillMaxWidth(), color = colors.progress, trackColor = colors.track)
+            } else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(defaults.Spacing),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    ui.feice.mochi.basic.MochiProgressBar(progress, Modifier.weight(1f), color = colors.progress, trackColor = colors.track)
+                    val percent = (progress * 100f).toLong()
+                    if (active) ui.feice.mochi.effect.content.MochiCounterText(percent, color = colors.detail,
+                        style = theme.textStyles.footnote) { "$it%" }
+                    else Text("$percent%", color = colors.detail, style = theme.textStyles.footnote)
+                }
+            }
+        }
+    }
+}
+
+internal fun DownloadStatus.canDeleteDownloadedFile(): Boolean =
+    owned && status == DownloadManager.STATUS_SUCCESSFUL && uri.isNotBlank()
+
+internal enum class DownloadBatchAction(val label: String, val confirm: Boolean = false) {
+    Pause("暂停"), Resume("继续"), Cancel("取消下载", true), RemoveHistory("删除历史", true);
+
+    fun applies(item: DownloadStatus): Boolean = when (this) {
+        Pause -> item.owned && item.active
+        Resume -> item.owned && item.status in listOf(DownloadManager.STATUS_PAUSED, DownloadManager.STATUS_FAILED)
+        Cancel -> item.active
+        RemoveHistory -> !item.active && (item.owned || item.status != DownloadManager.STATUS_PAUSED)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 fun DownloadPage(onRetry: (DownloadMeta) -> Unit) {
     val context = LocalContext.current
     var downloads by remember { mutableStateOf(emptyList<DownloadStatus>()) }
     var error by remember { mutableStateOf("") }
-    var cancel by remember { mutableStateOf<DownloadStatus?>(null) }
-    var removal by remember { mutableStateOf<DownloadStatus?>(null) }
-    var deleteFile by remember { mutableStateOf(false) }
-    var confirmFile by remember { mutableStateOf<DownloadStatus?>(null) }
-    var removeAfterCancel by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(emptySet<Long>()) }
+    var pending by remember { mutableStateOf<Pair<DownloadBatchAction, Set<Long>>?>(null) }
+    var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    fun remove(item: DownloadStatus, file: Boolean) {
+    val ids = downloads.mapTo(linkedSetOf()) { it.id }
+    val selection = selected.intersect(ids)
+    val chosen = downloads.filter { it.id in selection }
+    val single = chosen.singleOrNull()
+
+    fun openFile(item: DownloadStatus) {
+        try {
+            val (uri, mime) = DownloadStore.content(context, item)
+            check(uri.scheme == "content")
+            context.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime); clipData = ClipData.newRawUri("下载文件", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            })
+        } catch (_: RuntimeException) { Toast.makeText(context, "文件不可用或没有可打开此格式的应用。", Toast.LENGTH_LONG).show() }
+    }
+
+    fun runBatch(action: DownloadBatchAction, requested: Set<Long>, deleteFiles: Set<Long> = emptySet()) {
+        if (busy || requested.isEmpty()) return
+        busy = true
+        error = ""
         scope.launch {
-            if (DownloadService.isActive(item.id) || item.active) {
-                withContext(Dispatchers.IO) { DownloadStore.pause(context, item.id) }
-                while (DownloadService.isActive(item.id)) delay(100)
-            }
-            try { withContext(Dispatchers.IO) { DownloadStore.remove(context, item.copy(status = 4), file) } }
-            catch (_: Exception) { error = "删除失败；可能任务尚未结束或文件权限不可用。记录已保留，请重试。" }
+            try {
+                val (done, skipped, failed) = withContext(Dispatchers.IO) {
+                    val latest = DownloadStore.query(context).associateBy { it.id }
+                    val done = mutableSetOf<Long>()
+                    var skipped = 0
+                    var failed = 0
+                    for (id in requested) {
+                        val item = latest[id]
+                        if (item == null || !action.applies(item)) { skipped++; continue }
+                        try {
+                            when (action) {
+                                DownloadBatchAction.Pause -> DownloadStore.pause(context, id)
+                                DownloadBatchAction.Resume -> DownloadStore.resume(context, id)
+                                DownloadBatchAction.Cancel -> {
+                                    if (!item.owned && DownloadStore.query(context).none { it.id == id && it.active }) {
+                                        skipped++
+                                        continue
+                                    }
+                                    DownloadStore.cancel(context, id)
+                                }
+                                DownloadBatchAction.RemoveHistory -> {
+                                    val deleteFile = id in deleteFiles
+                                    if (deleteFile && !item.canDeleteDownloadedFile()) { skipped++; continue }
+                                    DownloadStore.remove(context, item, deleteFile)
+                                }
+                            }
+                            done += id
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { failed++ }
+                    }
+                    Triple(done, skipped, failed)
+                }
+                selected = selected - done
+                if (skipped != 0 || failed != 0) error = "${action.label}：成功 ${done.size} 项，跳过 $skipped 项，失败 $failed 项。"
+                else Toast.makeText(context, "${action.label}：已处理 ${done.size} 项", Toast.LENGTH_SHORT).show()
+                downloads = withContext(Dispatchers.IO) { DownloadStore.query(context) }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { error = "${action.label}未完成，请刷新列表后重试。" }
+            finally { busy = false }
         }
     }
     LaunchedEffect(Unit) {
@@ -155,46 +257,66 @@ fun DownloadPage(onRetry: (DownloadMeta) -> Unit) {
             catch (_: Exception) { error = "无法读取下载记录，请稍后重试。" }
         }
     }
-    cancel?.let { item -> AlertDialog(onDismissRequest = { cancel = null }, title = { Text("确认取消${if (removeAfterCancel) "并删除记录" else "下载"}？") },
-        text = { Text(if (item.owned) "停止下载并清理未完成文件，不会重新验证或自动重启。" else "这是旧系统任务：取消会调用系统下载管理器移除任务及其部分文件，不会重新下载。") },
-        confirmButton = { TextButton(onClick = {
-            cancel = null
-            val removeRecord = removeAfterCancel
-            scope.launch {
-                try {
-                    withContext(Dispatchers.IO) { DownloadStore.cancel(context, item.id) }
-                    // 自管任务由服务清理完成后才允许删记录，避免文件失去归属。
-                    if (removeRecord) {
-                        while (DownloadService.isActive(item.id)) delay(100)
-                        withContext(Dispatchers.IO) { DownloadStore.remove(context, item.copy(status = -1), false) }
+    pending?.let { (action, requested) ->
+        val fileIds = downloads.filter { it.id in requested && it.canDeleteDownloadedFile() }.mapTo(linkedSetOf()) { it.id }
+        var deleteFile by remember(action, requested) { mutableStateOf(false) }
+        AlertDialog(onDismissRequest = { pending = null }, title = { Text("${action.label} ${requested.size} 项？") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (action == DownloadBatchAction.Cancel) Text("取消所选下载并清理未完成的文件，记录仍保留。")
+                else {
+                    Text("移除所选已暂停或已结束的任务记录。已暂停任务的未完成缓存会清理。")
+                    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        ui.feice.mochi.basic.MochiCheckbox(checked = deleteFile && fileIds.isNotEmpty(),
+                            enabled = fileIds.isNotEmpty(), onCheckedChange = { deleteFile = it },
+                            modifier = Modifier.semantics { contentDescription = "同时删除已下载文件" })
+                        Text(if (fileIds.isEmpty()) "同时删除已下载文件（无可删除文件）" else "同时删除已下载文件（${fileIds.size} 项）")
                     }
-                } catch (_: Exception) { error = "取消或删除失败，请重试。" }
+                    Text(if (deleteFile && fileIds.isNotEmpty()) "勾选的文件将永久删除，无法从下载中心恢复。"
+                        else "不勾选则保留所有已下载完成的文件。", style = GlassTheme.typography.bodySmall)
+                }
             }
-        }) { Text("确认取消") } }, dismissButton = { TextButton(onClick = { cancel = null }) { Text("保留任务") } }) }
-    removal?.let { item -> AlertDialog(onDismissRequest = { removal = null }, title = { Text("删除下载历史？") }, text = {
-        Column {
-            Text("删除记录；进行中的任务会先停止。未完成的私有暂存文件将清理，已完成文件默认保留。")
-            if (item.owned) Row {
-                Checkbox(checked = deleteFile, onCheckedChange = { deleteFile = it })
-                Text("同时删除这条记录对应的本应用文件")
-            }
-            if (!item.owned) Text("旧系统任务仅删除本应用记录，不触碰已下载文件。")
-        }
-    }, confirmButton = { TextButton(onClick = { removal = null; if (deleteFile) confirmFile = item else remove(item, false) }) { Text("继续") } },
-        dismissButton = { TextButton(onClick = { removal = null }) { Text("取消") } }) }
-    confirmFile?.let { item -> AlertDialog(onDismissRequest = { confirmFile = null }, title = { Text("再次确认删除文件") },
-        text = { Text("永久删除 ${item.title} 及其记录？仅操作本应用记录的这个文件，不扫描其他目录。") },
-        confirmButton = { TextButton(onClick = { confirmFile = null; remove(item, true) }) { Text("删除文件及记录") } },
-        dismissButton = { TextButton(onClick = { confirmFile = null }) { Text("保留") } }) }
+        }, confirmButton = { TextButton(onClick = {
+            val files = if (action == DownloadBatchAction.RemoveHistory && deleteFile) fileIds else emptySet()
+            pending = null
+            runBatch(action, requested, files)
+        }) { Text(if (action == DownloadBatchAction.RemoveHistory && deleteFile && fileIds.isNotEmpty()) "删除记录和文件" else "确认") } },
+            dismissButton = { TextButton(onClick = { pending = null }) { Text("返回") } })
+    }
     Column(Modifier.fillMaxSize()) {
-        Text("下载中心", Modifier.padding(16.dp), style = MaterialTheme.typography.headlineSmall)
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (error.isNotEmpty()) item { Text(error, color = MaterialTheme.colorScheme.error) }
+        Text("下载中心", Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp), style = GlassTheme.typography.headlineSmall)
+        if (ids.isNotEmpty()) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(enabled = !busy && selection != ids, onClick = { selected = ids }) { Text("全选") }
+                    TextButton(enabled = !busy, onClick = { selected = ids - selection }) { Text("反选") }
+                    TextButton(enabled = !busy && selection.isNotEmpty(), onClick = { selected = emptySet() }) { Text("清空选择") }
+                }
+                Text(if (busy) "正在处理…" else "已选 ${selection.size} / ${ids.size} 项", style = GlassTheme.typography.bodySmall)
+                if (selection.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DownloadBatchAction.entries.forEach { action ->
+                        val eligible = chosen.filter { action.applies(it) }.mapTo(linkedSetOf()) { it.id }
+                        if (eligible.isNotEmpty()) TextButton(enabled = !busy, onClick = {
+                            if (action.confirm) pending = action to eligible else runBatch(action, eligible)
+                        }) { Text("${action.label} (${eligible.size})") }
+                    }
+                    if (single?.status == DownloadManager.STATUS_SUCCESSFUL)
+                        TextButton(enabled = !busy, onClick = { openFile(single) }) { Text("打开文件") }
+                    val meta = single?.takeUnless { it.active }?.meta?.takeUnless { it.cat == "app" }
+                    if (meta != null) TextButton(enabled = !busy, onClick = { onRetry(meta) }) { Text("重新验证下载") }
+                }
+            }
+        }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + LocalDockSpace.current), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (error.isNotEmpty()) item { Text(error, color = GlassTheme.colorScheme.error) }
             if (downloads.isEmpty()) item { Text("暂无下载记录") }
             items(downloads, key = { it.id }) { item ->
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(item.title, style = MaterialTheme.typography.titleMedium)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    ui.feice.mochi.basic.MochiCheckbox(checked = item.id in selection, enabled = !busy,
+                        onCheckedChange = { checked ->
+                            val current = selected.intersect(ids)
+                            selected = if (checked) current + item.id else current - item.id
+                        }, modifier = Modifier.semantics { contentDescription = "选择 ${item.title}" })
+                    Column(Modifier.weight(1f)) {
                         val status = if (item.owned) item.detail else "旧系统任务 · " + when (item.status) {
                             DownloadManager.STATUS_PENDING -> "系统排队中（reason=${item.reason}）；可手动取消移除"
                             DownloadManager.STATUS_RUNNING -> "下载中"
@@ -204,39 +326,21 @@ fun DownloadPage(onRetry: (DownloadMeta) -> Unit) {
                             -1 -> "已取消"
                             else -> "任务已被系统移除"
                         }
-                        Text(status)
-                        if (item.owned && item.status != 8) Text("已执行额外重试 ${item.currentRetry}/${item.retryLimit} 次（不含首次）", style = MaterialTheme.typography.bodySmall)
-                        Text("${size(item.bytes)} / ${size(item.total)}" + if (item.active) " · ${size(item.speed)}/s" else "")
-                        if (item.total > 0) LinearProgressIndicator(progress = { (item.bytes.toFloat() / item.total).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-                        else if (item.active) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Row {
-                            if (item.status == 8) TextButton(onClick = {
-                                try {
-                                    val (uri, mime) = DownloadStore.content(context, item)
-                                    check(uri.scheme == "content")
-                                    context.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(uri, mime); clipData = ClipData.newRawUri("下载文件", uri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    })
-                                } catch (_: RuntimeException) { Toast.makeText(context, "文件不可用或没有可打开此格式的应用。", Toast.LENGTH_LONG).show() }
-                            }) { Text("打开文件") }
-                            if (item.owned && item.active) TextButton(onClick = {
-                                scope.launch { withContext(Dispatchers.IO) { DownloadStore.pause(context, item.id) } }
-                            }) { Text("暂停") }
-                            if (item.owned && item.status in listOf(4, 16)) TextButton(onClick = {
-                                scope.launch {
-                                    try { withContext(Dispatchers.IO) { DownloadStore.resume(context, item.id) } }
-                                    catch (_: Exception) { error = "暂不能继续，请等待任务停止；授权过期需重新验证。" }
-                                }
-                            }) { Text("继续") }
-                            if (item.active) TextButton(onClick = { removeAfterCancel = false; cancel = item }) { Text("取消下载") }
-                            else if (item.meta != null && item.meta.cat != "app") TextButton(onClick = { onRetry(item.meta) }) { Text("重新验证下载") }
+                        val completed = item.status == DownloadManager.STATUS_SUCCESSFUL
+                        val fraction = when {
+                            completed -> 1f
+                            item.total > 0 -> (item.bytes.toDouble() / item.total).coerceIn(0.0, .9999).toFloat()
+                            item.active -> null
+                            else -> 0f
                         }
-                        TextButton(onClick = {
-                            if (item.owned) { deleteFile = false; removal = item }
-                            else if (item.active) { removeAfterCancel = true; cancel = item }
-                            else { deleteFile = false; removal = item }
-                        }) { Text("删除历史记录") }
+                        DownloadTransferCard(
+                            title = item.title, progress = fraction, status = buildString {
+                                append(status)
+                                if (item.owned && !completed) append("\n额外重试 ${item.currentRetry}/${item.retryLimit} 次")
+                            }, rate = "${size(item.bytes)} / ${if (item.total > 0) size(item.total) else "未知大小"}" +
+                                if (item.active) " · ${size(item.speed)}/s" else "",
+                            active = item.active
+                        )
                     }
                 }
             }

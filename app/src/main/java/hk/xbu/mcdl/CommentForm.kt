@@ -4,7 +4,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.*
+import hk.xbu.mcdl.GlassDialog as AlertDialog
+import hk.xbu.mcdl.GlassField as OutlinedTextField
+import hk.xbu.mcdl.GlassProgress as LinearProgressIndicator
+import hk.xbu.mcdl.GlassTextButton as TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -55,7 +58,7 @@ internal fun CommentForm(replyTo: PublicComment?, onClose: () -> Unit, onSuccess
             }
             if (busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("正在提交评论…") }
             if (error.isNotBlank()) {
-                Text(error, color = MaterialTheme.colorScheme.error)
+                Text(error, color = GlassTheme.colorScheme.error)
                 if (verify) TextButton(onClick = { error = ""; attempt++; verify = false }) { Text("返回表单后重新验证") }
             }
         }

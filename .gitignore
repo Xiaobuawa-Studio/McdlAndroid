@@ -5,3 +5,12 @@ local.properties
 *.keystore
 signing.properties
 keystore.properties
+.kotlin/
+.idea/
+*.iml
+*.apk
+*.aab
+.env*
+*.p12
+*.pfx
+*.log

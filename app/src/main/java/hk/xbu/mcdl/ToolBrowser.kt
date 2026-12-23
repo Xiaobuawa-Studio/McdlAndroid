@@ -16,7 +16,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
+import hk.xbu.mcdl.GlassProgress as LinearProgressIndicator
+import hk.xbu.mcdl.GlassTextButton as TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -59,16 +60,17 @@ internal fun ToolBrowser(server: Boolean, onClose: () -> Unit) {
     fun back() { if (browser?.canGoBack() == true) browser?.goBack() else onClose() }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false)) {
         BackHandler { back() }
-        Surface(Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
-                Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        GlassBackdrop {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal = 8.dp)) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).glassPane().padding(horizontal = 6.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = { back() }) { Text("返回") }
                     Text(if (server) "服务端实用工具" else "客户端实用工具", modifier = Modifier.weight(1f).padding(top = 12.dp))
                     TextButton(onClick = { error = ""; browser?.reload() }) { Text("刷新") }
                     TextButton(onClick = onClose) { Text("关闭") }
                 }
                 if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if (error.isNotEmpty()) Text(error, Modifier.padding(12.dp), color = MaterialTheme.colorScheme.error)
+                if (error.isNotEmpty()) Text(error, Modifier.padding(12.dp), color = GlassTheme.colorScheme.error)
                 AndroidView(modifier = Modifier.fillMaxWidth().weight(1f), factory = { context ->
                     WebView(context).apply {
                         browser = this

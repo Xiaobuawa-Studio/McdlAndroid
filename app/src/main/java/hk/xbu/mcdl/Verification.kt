@@ -9,7 +9,8 @@ import android.webkit.*
 import android.widget.TextView
 import android.widget.Toast
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
+import hk.xbu.mcdl.GlassProgress as LinearProgressIndicator
+import hk.xbu.mcdl.GlassTextButton as TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
@@ -118,8 +119,8 @@ internal fun openContactLink(context: Context, value: String) {
 
 @Composable
 internal fun Markdown(text: String, modifier: Modifier = Modifier) {
-    val color = MaterialTheme.colorScheme.onSurface.toArgb()
-    val linkColor = MaterialTheme.colorScheme.primary.toArgb()
+    val color = GlassTheme.colorScheme.onSurface.toArgb()
+    val linkColor = GlassTheme.colorScheme.primary.toArgb()
     AndroidView(modifier = modifier.fillMaxWidth(), factory = { context ->
         TextView(context).apply { textSize = 16f; setTextIsSelectable(true) }
     }, update = { view ->
@@ -211,7 +212,7 @@ internal fun Turnstile(origin: String, purpose: String = "download", onToken: (S
         catch (_: Exception) { error = "无法加载验证配置，请检查网络并重试。" }
     }
     Column {
-        Text("仅在应用内加载 Cloudflare 验证组件；若 WebView 不兼容，请更新后重试，不会回退原站。", style = MaterialTheme.typography.bodySmall)
+        Text("仅在应用内加载 Cloudflare 验证组件；若 WebView 不兼容，请更新后重试，不会回退原站。", style = GlassTheme.typography.bodySmall)
         val key = siteKey
         if (key == null && error.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (key != null) key(attempt) {
@@ -260,8 +261,8 @@ internal fun Turnstile(origin: String, purpose: String = "download", onToken: (S
                 view.removeJavascriptInterface("NativeVerification"); view.stopLoading(); view.destroy()
             })
         }
-        if (!received && error.isEmpty()) Text(if (key == null) "正在加载验证配置…" else "正在等待 Cloudflare 验证，请按组件提示操作。网络较慢时可继续等待；若长时间无变化，可手动重新加载。", style = MaterialTheme.typography.bodySmall)
-        if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+        if (!received && error.isEmpty()) Text(if (key == null) "正在加载验证配置…" else "正在等待 Cloudflare 验证，请按组件提示操作。网络较慢时可继续等待；若长时间无变化，可手动重新加载。", style = GlassTheme.typography.bodySmall)
+        if (error.isNotEmpty()) Text(error, color = GlassTheme.colorScheme.error)
         if (!received) TextButton(onClick = { session.close(); attempt++ }) { Text("重新加载验证") }
     }
 }
