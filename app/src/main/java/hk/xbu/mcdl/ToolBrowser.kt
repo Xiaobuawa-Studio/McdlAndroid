@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.webkit.*
 import android.net.Uri
 import android.app.Activity
+import android.content.Intent
+import java.util.Locale
 import android.webkit.URLUtil
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -27,14 +29,33 @@ import androidx.compose.ui.window.DialogProperties
 
 internal fun toolPageUrl(server: Boolean) = "https://mctool.xbu.hk/" + if (server) "server" else "client"
 
+internal fun isMcNavHost(host: String?): Boolean {
+    val name = host?.trimEnd('.')?.lowercase(Locale.ROOT) ?: return false
+    return name == "mcnav.net" || name.endsWith(".mcnav.net")
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-internal fun ToolBrowser(server: Boolean, onClose: () -> Unit) {
+internal fun ToolBrowser(startUrl: String, title: String, active: Boolean, onClose: () -> Unit) {
     var browser by remember { mutableStateOf<WebView?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf("") }
     val children = remember { mutableListOf<WebView>() }
     val context = LocalContext.current
+    val limitToMcNav = isMcNavHost(Uri.parse(startUrl).host)
+    fun interceptNavigation(url: Uri, mainFrame: Boolean): Boolean {
+        if (limitToMcNav && mainFrame && !isMcNavHost(url.host) && (url.scheme == "https" || url.scheme == "http")) {
+            val verified = safePublicUrl(url.toString()) ?: return true
+            try {
+                val browserSelector = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(verified)).apply { selector = browserSelector })
+            } catch (_: RuntimeException) { error = "没有可打开此链接的浏览器。" }
+            return true
+        }
+        if (url.scheme == "https") return false
+        if (mainFrame) error = "此链接不支持在应用内打开，已阻止外部应用跳转。"
+        return true
+    }
     val scope = rememberCoroutineScope()
     var fileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var pendingBytes by remember { mutableStateOf<ByteArray?>(null) }
@@ -58,18 +79,21 @@ internal fun ToolBrowser(server: Boolean, onClose: () -> Unit) {
         } catch (_: Exception) { pendingBytes = null; error = "无法导出此文件。" }
     }
     fun back() { if (browser?.canGoBack() == true) browser?.goBack() else onClose() }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false)) {
-        BackHandler { back() }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false,
+        decorFitsSystemWindows = false, dismissOnBackPress = false)) {
+    BackHandler(enabled = active) { back() }
         GlassBackdrop {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding().padding(horizontal = 8.dp)) {
+            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().padding(horizontal = 8.dp)) {
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp).glassPane().padding(horizontal = 6.dp),
                     verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = { back() }) { Text("返回") }
-                    Text(if (server) "服务端实用工具" else "客户端实用工具", modifier = Modifier.weight(1f).padding(top = 12.dp))
+                    Text(title, modifier = Modifier.weight(1f).padding(top = 12.dp))
                     TextButton(onClick = { error = ""; browser?.reload() }) { Text("刷新") }
                     TextButton(onClick = onClose) { Text("关闭") }
                 }
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                Box(Modifier.fillMaxWidth().height(5.dp)) {
+                    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
                 if (error.isNotEmpty()) Text(error, Modifier.padding(12.dp), color = GlassTheme.colorScheme.error)
                 AndroidView(modifier = Modifier.fillMaxWidth().weight(1f), factory = { context ->
                     WebView(context).apply {
@@ -83,9 +107,7 @@ internal fun ToolBrowser(server: Boolean, onClose: () -> Unit) {
                         settings.javaScriptCanOpenWindowsAutomatically = false
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                                if (request.url.scheme == "https") return false
-                                if (request.isForMainFrame) error = "此链接不支持在应用内打开，已阻止外部应用跳转。"
-                                return true
+                                return interceptNavigation(request.url, request.isForMainFrame)
                             }
                             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) { loading = true; error = "" }
                             override fun onPageFinished(view: WebView, url: String?) {
@@ -108,7 +130,10 @@ internal fun ToolBrowser(server: Boolean, onClose: () -> Unit) {
                                 if (request.isForMainFrame) { loading = false; error = "网页加载失败，请检查网络后刷新。" }
                             }
                             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, failure: android.net.http.SslError) {
-                                handler.cancel(); loading = false; error = "网页证书异常，已停止加载。"
+                                handler.cancel()
+                                if (failure.url == view.url || failure.url == startUrl) {
+                                    loading = false; error = "网页证书异常，已停止加载。"
+                                }
                             }
                         }
                         webChromeClient = object : WebChromeClient() {
@@ -136,8 +161,7 @@ internal fun ToolBrowser(server: Boolean, onClose: () -> Unit) {
                                 children.add(child)
                                 child.webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
-                                        if (request.url.scheme == "https") view.loadUrl(request.url.toString())
-                                        else error = "已阻止外部应用跳转。"
+                                        if (!interceptNavigation(request.url, true)) view.loadUrl(request.url.toString())
                                         children.remove(child); child.destroy()
                                         return true
                                     }
@@ -171,7 +195,7 @@ internal fun ToolBrowser(server: Boolean, onClose: () -> Unit) {
                                 }
                             } else error = "该文件类型暂不支持导出。"
                         }
-                        loadUrl(toolPageUrl(server))
+                        loadUrl(startUrl)
                     }
                 })
             }

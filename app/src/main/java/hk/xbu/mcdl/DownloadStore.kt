@@ -154,7 +154,7 @@ internal object DownloadStore {
     fun output(c: Context, id: Long, disposition: String?, url: String, contentType: String?): OutputStream {
         deleteOwnedFile(c, id)
         val filename = downloadFilename(disposition, url, metadata(c, id))
-        val mime = contentType ?: if (filename.endsWith(".apk", true)) "application/vnd.android.package-archive" else "application/octet-stream"
+        val mime = downloadOpenMime(filename, contentType, null)
         val uri: Uri
         var path = ""
         val tree = row(c, id)?.optString("tree").orEmpty()

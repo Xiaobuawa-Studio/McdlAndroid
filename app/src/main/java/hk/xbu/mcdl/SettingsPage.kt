@@ -53,7 +53,7 @@ internal fun SettingsPage(vm: McdlViewModel, monet: Boolean, onMonet: (Boolean) 
                 }
                 Text(if (MonetAvailable) "使用系统壁纸色生成强调色，保留 iOS 毛玻璃和冷灰背景。" else "需 Android 12 或更高版本，当前使用 iOS 默认配色。",
                     style = GlassTheme.typography.bodySmall, color = GlassTheme.colorScheme.onSurfaceVariant)
-                if (monet && MonetAvailable) MonetPalettePicker(palette, onPalette)
+                AppContentVisibility(monet && MonetAvailable) { MonetPalettePicker(palette, onPalette) }
             }
         }
         GlassCard(Modifier.fillMaxWidth()) {
@@ -99,6 +99,7 @@ internal fun SettingsPage(vm: McdlViewModel, monet: Boolean, onMonet: (Boolean) 
 @Composable
 private fun MonetPalettePicker(selected: MonetPalette, onSelect: (MonetPalette) -> Unit) {
     val dark = GlassTheme.colorScheme.isDark
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Text("颜色组合", style = GlassTheme.typography.titleMedium)
     Column(Modifier.selectableGroup()) {
         MonetPalette.entries.forEach { option ->
@@ -116,6 +117,7 @@ private fun MonetPalettePicker(selected: MonetPalette, onSelect: (MonetPalette) 
                     color = GlassTheme.colorScheme.primary, style = GlassTheme.typography.labelSmall)
             }
         }
+    }
     }
 }
 
@@ -203,10 +205,9 @@ internal fun AutomaticAppUpdatePrompt(canShow: Boolean, onDownload: () -> Unit) 
         catch (_: Exception) { /* Automatic checks must not interrupt offline startup. */ }
         checked = true
     }
-    val update = release ?: return
-    if (!canShow) return
+    RetainedDialog(release.takeIf { canShow }) { update, visible ->
     fun dismissUpdate() { dismissedCode = update.code; release = null }
-    AlertDialog(onDismissRequest = { if (!downloading && !awaitingPermission) dismissUpdate() },
+    AlertDialog(visible = visible, onDismissRequest = { if (!downloading && !awaitingPermission) dismissUpdate() },
         title = { Text("发现新版本 ${update.version}") },
         text = {
             Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -232,6 +233,7 @@ internal fun AutomaticAppUpdatePrompt(canShow: Boolean, onDownload: () -> Unit) 
                 release = null
             }) { Text("忽略该版本") }
         })
+    }
 }
 
 @Composable
@@ -254,18 +256,17 @@ internal fun AppUpdateControl() {
         }
     }) { Text(if (busy) "正在检查…" else "检查App更新") }
     if (error.isNotEmpty()) Text(error, color = GlassTheme.colorScheme.error)
-    result?.let { release ->
-        AlertDialog(onDismissRequest = { result = null }, title = { Text("App ${release.version}") }, text = {
+    RetainedDialog(result) { release, visible ->
+        AlertDialog(visible = visible, onDismissRequest = { result = null }, title = { Text("App ${release.version}") }, text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(if (release.code > BuildConfig.VERSION_CODE) "发现新版本" else if (release.code >= 0) "当前已是最新版本" else "当前版本 ${BuildConfig.VERSION_NAME}；服务端尚未提供版本编号")
                 Markdown(release.log.ifBlank { "暂无更新日志" })
                 release.previous.forEach { (version, log) -> Text("历史版本 $version"); Markdown(log) }
-                Text("下载由应用前台服务管理，不自动打开或安装；完成后请在下载中心主动打开文件。若下载要求验证，将提示失败，不会绕过验证。")
             }
         }, confirmButton = {
             if (release.url != null && release.code > BuildConfig.VERSION_CODE) TextButton(onClick = { confirm = true }) { Text("下载更新") }
         }, dismissButton = { TextButton(onClick = { result = null }) { Text("关闭") } })
-        if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("确认下载更新？") }, text = { Text("下载 App ${release.version} 到已设置的目录，不会自动安装。") },
+        AlertDialog(visible = visible && confirm, onDismissRequest = { confirm = false }, title = { Text("确认下载更新？") }, text = { Text("下载 App ${release.version} 到已设置的目录，不会自动安装。") },
             confirmButton = { TextButton(onClick = {
                 val needed = buildList {
                     if (android.os.Build.VERSION.SDK_INT <= 28 && DownloadSettings.load(c).tree.isEmpty() &&

@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 @Composable
-internal fun CommentForm(replyTo: PublicComment?, onClose: () -> Unit, onSuccess: () -> Unit) {
+internal fun CommentForm(replyTo: PublicComment?, visible: Boolean, onClose: () -> Unit, onSuccess: () -> Unit) {
     val origin = remember { SiteNodes.origin }
     // 邮箱与验证结果只在当前表单内存中使用，不进入持久状态或日志。
     var nickname by remember { mutableStateOf("") }
@@ -29,16 +29,18 @@ internal fun CommentForm(replyTo: PublicComment?, onClose: () -> Unit, onSuccess
     var attempt by remember { mutableIntStateOf(0) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
-    AlertDialog(onDismissRequest = { if (!busy) onClose() }, title = { Text(if (replyTo == null) "发表评论" else "回复 ${replyTo.nickname}") }, text = {
+    AlertDialog(visible = visible, onDismissRequest = { if (!busy) onClose() }, title = { Text(if (replyTo == null) "发表评论" else "回复 ${replyTo.nickname}") }, text = {
         Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (!verify) {
+            AppPageMotion(verify) { verifying ->
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (!verifying) {
                 OutlinedTextField(nickname, { nickname = it.take(40) }, label = { Text("昵称（最多40字）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(email, { email = it.take(100) }, label = { Text("邮箱（不公开）") }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(content, { content = it.take(2000) }, label = { Text("内容（支持 Markdown，最多2000字）") }, minLines = 4, modifier = Modifier.fillMaxWidth())
             } else if (!busy && error.isEmpty()) key(attempt) {
                 Turnstile(origin, purpose = "comment") { token ->
-                    if (!busy) {
+                    if (visible && verify && !busy) {
                         busy = true
                         scope.launch {
                             try {
@@ -55,6 +57,8 @@ internal fun CommentForm(replyTo: PublicComment?, onClose: () -> Unit, onSuccess
                         }
                     }
                 }
+            }
+            }
             }
             if (busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("正在提交评论…") }
             if (error.isNotBlank()) {

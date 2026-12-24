@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.*
 import ui.feice.mochi.basic.*
 import ui.feice.mochi.effect.glass.*
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.zIndex
 import ui.feice.mochi.navigation.MochiNavHost
 import ui.feice.mochi.navigation.rememberMochiNavigator
 import kotlinx.collections.immutable.persistentListOf
@@ -301,20 +302,23 @@ internal fun McdlApp(
     var beta by rememberSaveable { mutableStateOf(false) }
     var themeMenu by remember { mutableStateOf(false) }
     var settingsPage by rememberSaveable { mutableStateOf(false) }
+    var toolsPage by rememberSaveable { mutableStateOf(false) }
     var downloadCenter by rememberSaveable { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Pair<Section, Version>?>(null) }
     var verification by remember { mutableStateOf<DownloadMeta?>(null) }
     val context = LocalContext.current
     val announcementVisible = AnnouncementDialog(vm.data?.announcement.orEmpty(), enabled = picked == null && verification == null)
-    AutomaticAppUpdatePrompt(canShow = !announcementVisible && !vm.loading && picked == null && verification == null) {
+    AutomaticAppUpdatePrompt(canShow = !toolsPage && !announcementVisible && !vm.loading && picked == null && verification == null) {
         settingsPage = false
+        toolsPage = false
         downloadCenter = true
     }
-    picked?.let { (target, version) -> PackagePicker(target, version, onSelect = { picked = null; verification = it }, onClose = { picked = null }) }
-    verification?.let { meta -> DownloadVerification(meta, onClose = { verification = null }, onStarted = { verification = null; downloadCenter = true }) }
+    RetainedDialog(picked) { (target, version), visible -> PackagePicker(target, version, visible = visible, onSelect = { picked = null; verification = it }, onClose = { picked = null }) }
+    RetainedDialog(verification) { meta, visible -> DownloadVerification(meta, visible = visible, onClose = { verification = null }, onStarted = { verification = null; downloadCenter = true }) }
     val openPage: (String) -> Unit = { openPublicLink(context, it) }
     val selectDownload: (Section, Version) -> Unit = { target, version -> picked = target to version }
     fun navigate(target: Section) {
+        toolsPage = false
         settingsPage = false
         downloadCenter = false
         section = target
@@ -323,17 +327,19 @@ internal fun McdlApp(
             beta = target == Section.BE_BETA || target == Section.BDS_BETA
         }
     }
-    BackHandler(enabled = settingsPage || downloadCenter || section != Section.HOME) { navigate(Section.HOME) }
+    BackHandler(enabled = settingsPage || toolsPage || downloadCenter || section != Section.HOME) { navigate(Section.HOME) }
     val pageBackdrop = rememberMochiBackdrop()
     val navIndex by remember { derivedStateOf { when {
+        toolsPage && !settingsPage -> 3
         downloadCenter && !settingsPage -> 4
         section == Section.HOME -> 0
-        section == Section.ABOUT -> 3
+        section == Section.ABOUT -> 5
         category == "bds" -> 2
         else -> 1
     } } }
     fun activateTab(index: Int) {
-        if (index == 4) { settingsPage = false; downloadCenter = true }
+        if (index == 3) { settingsPage = false; downloadCenter = false; toolsPage = true }
+        else if (index == 4) { settingsPage = false; toolsPage = false; downloadCenter = true }
         else navigate(when (index) {
             0 -> Section.HOME
             1 -> if (beta) Section.BE_BETA else Section.BE_STABLE
@@ -358,22 +364,32 @@ internal fun McdlApp(
                 onItemClick = { onTheme(themes[it]); themeMenu = false }, selectedIndex = themes.indexOf(theme)) {
                 Icon(Icons.Default.Contrast, "切换深浅主题")
             }
-            IconButton(onClick = { settingsPage = true; downloadCenter = false }) { Icon(Icons.Default.Settings, "设置") }
+            IconButton(onClick = { settingsPage = true; downloadCenter = false; toolsPage = false }) { Icon(Icons.Default.Settings, "设置") }
             IconButton(onClick = vm::reload, enabled = !vm.loading) { Icon(Icons.Default.Refresh, "刷新版本") }
         }
         val dockSpace = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 88.dp
         CompositionLocalProvider(LocalDockSpace provides dockSpace) {
         Column(Modifier.fillMaxWidth().weight(1f)) {
-            if (vm.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (vm.error.isNotEmpty() && vm.data != null) {
+            AppContentVisibility(vm.loading) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            AppContentVisibility(vm.error.isNotEmpty() && vm.data != null) {
                 Text(vm.error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = GlassTheme.colorScheme.error)
             }
-            when {
-                settingsPage -> SettingsPage(vm, monet, onMonet, palette, onPalette)
-                downloadCenter -> DownloadPage(onRetry = { verification = it })
-                section == Section.ABOUT -> About(vm.data, openPage)
-                vm.data == null && vm.loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("正在加载公开版本信息…") }
-                vm.data == null -> Column(
+            val page = when {
+                settingsPage -> "settings"
+                toolsPage -> "tools"
+                downloadCenter -> "downloads"
+                section == Section.ABOUT -> "about"
+                vm.data == null -> if (vm.loading) "loading" else "unavailable"
+                else -> section.route
+            }
+            AppPageMotion(page, Modifier.fillMaxSize()) { route ->
+            when (route) {
+                "settings" -> SettingsPage(vm, monet, onMonet, palette, onPalette)
+                "tools" -> FocusToolsPage(active = page == route)
+                "downloads" -> DownloadPage(onRetry = { verification = it })
+                "about" -> About(vm.data, openPage)
+                "loading" -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("正在加载公开版本信息…") }
+                "unavailable" -> Column(
                     Modifier.fillMaxSize().padding(24.dp), Arrangement.Center, Alignment.CenterHorizontally
                 ) {
                     Icon(Icons.Default.CloudOff, null, Modifier.size(48.dp), tint = GlassTheme.colorScheme.primary)
@@ -382,22 +398,28 @@ internal fun McdlApp(
                     Button(onClick = vm::reload, modifier = Modifier.padding(top = 16.dp)) { Text("重新加载") }
                     TextButton(onClick = { openPage(section.websiteUrl()) }) { Text("访问原站（浏览器）") }
                 }
-                section == Section.HOME -> Home(vm.data!!, ::navigate, openPage, vm)
+                Section.HOME.route -> vm.data?.let { Home(it, ::navigate, openPage, vm) }
                 else -> {
-                    val sections = if (category == "bds") listOf(Section.BDS_STABLE, Section.BDS_BETA)
+                    val displayed = Section.entries.first { it.route == route }
+                    val data = vm.data ?: return@AppPageMotion
+                    val sections = if (route.startsWith("/bds/")) listOf(Section.BDS_STABLE, Section.BDS_BETA)
                         else listOf(Section.BE_STABLE, Section.BE_BETA)
-                    MochiSegmentedControl(selectedIndex = sections.indexOf(section).coerceAtLeast(0),
+                    Column(Modifier.fillMaxSize()) {
+                    MochiSegmentedControl(selectedIndex = sections.indexOf(displayed).coerceAtLeast(0),
                         onSelect = { navigate(sections[it]) }, items = persistentListOf("正式版", "测试版"),
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp))
-                    key(section) { VersionList(section, vm.data!!.versions(section), openPage, selectDownload) }
+                    VersionList(displayed, data.versions(displayed), openPage, selectDownload)
+                    }
                 }
+            }
             }
         }
         }
     }
         MochiTabBar(selectedIndex = navIndex, onSelect = ::activateTab, onReselect = ::activateTab,
             items = persistentListOf(MochiTabItem("首页", Icons.Default.Home), MochiTabItem("客户端", Icons.Default.PhoneAndroid),
-                MochiTabItem("服务端", Icons.Default.Storage), MochiTabItem("关于", Icons.Default.Info), MochiTabItem("下载", Icons.Default.Download)),
+                MochiTabItem("服务端", Icons.Default.Storage), MochiTabItem("工具", Icons.Default.Build), MochiTabItem("下载", Icons.Default.Download),
+                MochiTabItem("关于", Icons.Default.Info)),
             modifier = Modifier.align(Alignment.BottomCenter).widthIn(max = 480.dp).fillMaxWidth(),
             backdrop = pageBackdrop, material = Frosted)
     }
@@ -420,7 +442,9 @@ private fun BrandBlock(icon: String = "") {
 private fun Home(data: AppData, navigate: (Section) -> Unit, openPage: (String) -> Unit, vm: McdlViewModel) {
     var composing by remember { mutableStateOf(false) }
     var replyTo by remember { mutableStateOf<PublicComment?>(null) }
-    if (composing) CommentForm(replyTo, onClose = { composing = false }, onSuccess = { composing = false; vm.reloadComments() })
+    RetainedDialog(if (composing) true else null) { _, visible ->
+        CommentForm(replyTo, visible = visible, onClose = { composing = false }, onSuccess = { composing = false; vm.reloadComments() })
+    }
     LazyColumn(contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + LocalDockSpace.current), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Card(featured = true, shape = RoundedCornerShape(30.dp)) {
@@ -519,18 +543,8 @@ private fun VersionList(section: Section, versions: List<Version>, openPage: (St
     val scope = rememberCoroutineScope()
     val showTop by remember { derivedStateOf { state.firstVisibleItemIndex >= 5 || state.firstVisibleItemScrollOffset > 600 } }
     LaunchedEffect(query) { state.scrollToItem(0) }
-    var toolServer by remember { mutableStateOf<Boolean?>(null) }
-    toolServer?.let { ToolBrowser(it, onClose = { toolServer = null }) }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Text(section.label, Modifier.padding(top = 16.dp), fontSize = 26.sp, fontWeight = FontWeight.ExtraBold)
-        FilledTonalButton(
-            onClick = { toolServer = section.route.startsWith("/bds/") },
-            modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
-        ) {
-            Icon(Icons.Default.Build, null)
-            Spacer(Modifier.width(8.dp))
-            Text(if (section.route.startsWith("/bds/")) "服务端实用工具" else "客户端实用工具")
-        }
         OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
             label = { Text("搜索版本号 / 日期") }, singleLine = true,
             leadingIcon = { Icon(Icons.Default.Search, null) }, trailingIcon = {
@@ -542,9 +556,14 @@ private fun VersionList(section: Section, versions: List<Version>, openPage: (St
             if (shown.isEmpty()) item { Text(if (versions.isEmpty()) "当前分类暂无版本" else "没有匹配版本，试试其他版本号或日期。", Modifier.padding(vertical = 24.dp)) }
             items(shown) { version -> VersionCard(section, version, openPage, selectDownload) }
         }
-        if (showTop) IconButton(onClick = { scope.launch { state.animateScrollToItem(0) } },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 8.dp + LocalDockSpace.current)) {
-            Icon(Icons.Default.ArrowUpward, "回到顶部")
+        Box(Modifier.align(Alignment.BottomEnd).zIndex(1f)
+            .padding(end = 16.dp, bottom = 8.dp + LocalDockSpace.current)) {
+            AppContentVisibility(showTop) {
+                IconButton(onClick = { scope.launch { state.animateScrollToItem(0) } }, enabled = showTop,
+                    modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.ArrowUpward, "回到顶部")
+                }
+            }
         }
         }
     }
@@ -697,19 +716,19 @@ private fun ContactCard(text: String) {
 
 @Composable
 private fun AnnouncementDialog(text: String, enabled: Boolean): Boolean {
-    if (text.isBlank() || !enabled) return false
+    if (text.isBlank()) return false
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("announcements", Context.MODE_PRIVATE) }
     val hash = remember(text) { MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) } }
     var dismissed by rememberSaveable(hash) { mutableStateOf(false) }
     var suppress by rememberSaveable(hash) { mutableStateOf(false) }
-    if (dismissed || prefs.getString("suppressedHash", null) == hash) return false
+    val visible = enabled && !dismissed && prefs.getString("suppressedHash", null) != hash
     fun dismiss() {
         if (suppress) prefs.edit().putString("suppressedHash", hash).apply()
         else prefs.edit().remove("suppressedHash").apply()
         dismissed = true
     }
-    AlertDialog(onDismissRequest = { dismiss() }, title = { Text("网站公告") }, text = {
+    AlertDialog(visible = visible, onDismissRequest = { dismiss() }, title = { Text("网站公告") }, text = {
         Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
             Markdown(text)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -718,7 +737,7 @@ private fun AnnouncementDialog(text: String, enabled: Boolean): Boolean {
             }
         }
     }, confirmButton = { TextButton(onClick = { dismiss() }) { Text("我知道了") } })
-    return true
+    return visible
 }
 
 

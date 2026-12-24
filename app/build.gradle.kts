@@ -14,10 +14,11 @@ val signingValues = Properties().apply {
 }
 
 android { namespace = "hk.xbu.mcdl"; compileSdk = 36
+    packaging { jniLibs.excludes.add("**/libmcdl_frpc.so") }
     defaultConfig {
         applicationId = "hk.xbu.mcdl"
-        minSdk = 26; targetSdk = 35; versionCode = 22
-        versionName = "1.8.3"
+        minSdk = 26; targetSdk = 35; versionCode = 24
+        versionName = "1.8.5"
         manifestPlaceholders["mcdlLabel"] = "小布のMC版本库"
     }
     signingConfigs {
@@ -55,6 +56,7 @@ kotlin { jvmToolchain(17) }
 android { buildFeatures { compose = true; buildConfig = true } }
 
 dependencies {
+    implementation("org.tomlj:tomlj:1.1.1")
     implementation(platform("androidx.compose:compose-bom:2026.02.00"))
     implementation("io.github.feice11:mochi-ios:0.6.6")
     implementation("androidx.activity:activity-compose:1.10.0")

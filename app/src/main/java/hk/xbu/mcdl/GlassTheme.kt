@@ -9,6 +9,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -156,8 +159,9 @@ internal fun GlassField(value: String, onValueChange: (String) -> Unit, modifier
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun GlassDialog(onDismissRequest: () -> Unit, title: @Composable () -> Unit, text: @Composable () -> Unit,
-                         confirmButton: @Composable () -> Unit, dismissButton: @Composable (() -> Unit)? = null) {
-    MochiDialog(visible = true, onDismissRequest = onDismissRequest, title = "",
+                         confirmButton: @Composable () -> Unit, dismissButton: @Composable (() -> Unit)? = null,
+                         visible: Boolean = true) {
+    MochiDialog(visible = visible, onDismissRequest = { if (visible) onDismissRequest() }, title = "",
         actions = kotlinx.collections.immutable.persistentListOf(), dismissOnOutsideTap = true) {
         CompositionLocalProvider(LocalAppTextStyle provides GlassType.headlineSmall) { title() }
         text()
@@ -166,6 +170,44 @@ internal fun GlassDialog(onDismissRequest: () -> Unit, title: @Composable () -> 
             confirmButton()
         }
     }
+}
+
+@Composable
+internal fun <T : Any> RetainedDialog(target: T?, content: @Composable (T, Boolean) -> Unit) {
+    val reduce = ui.feice.mochi.anim.mochiReduceMotion()
+    var last by remember { mutableStateOf(target) }
+    SideEffect { if (target != null) last = target }
+    LaunchedEffect(target, reduce) {
+        if (target == null) {
+            if (!reduce) kotlinx.coroutines.delay(650L)
+            last = null
+        }
+    }
+    val displayed = target ?: last
+    if (displayed != null) key(displayed) { content(displayed, target != null) }
+}
+
+@Composable
+internal fun <T> AppPageMotion(page: T, modifier: Modifier = Modifier, content: @Composable (T) -> Unit) {
+    ui.feice.mochi.effect.content.MochiBlurCrossfade(page, modifier,
+        transition = ui.feice.mochi.effect.content.MochiBlurTransitions.Depth,
+        contentAlignment = Alignment.TopStart) { shown ->
+        val gate = if (shown == page) Modifier else Modifier
+            .clearAndSetSemantics { }
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            }
+        Box(gate) { content(shown) }
+    }
+}
+
+@Composable
+internal fun AppContentVisibility(visible: Boolean, content: @Composable () -> Unit) {
+    ui.feice.mochi.effect.content.MochiBlurVisibility(visible,
+        transition = ui.feice.mochi.effect.content.MochiBlurTransitions.Subtle,
+        contentAlignment = Alignment.TopStart, content = content)
 }
 
 @Composable

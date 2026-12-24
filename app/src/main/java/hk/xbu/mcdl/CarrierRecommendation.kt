@@ -34,7 +34,7 @@ internal object CarrierRecommendation {
     }
 }
 @Composable
-internal fun CarrierPrompt(onSwitch: () -> Unit) {
+internal fun CarrierPrompt(active: Boolean, onSwitch: () -> Unit) {
     var target by remember { mutableStateOf<SiteNode?>(null) }
     LaunchedEffect(Unit) {
         val allowed = try { Api.json("api/carrier-config").opt("enabled") == true }
@@ -43,8 +43,8 @@ internal fun CarrierPrompt(onSwitch: () -> Unit) {
         val candidate = CarrierRecommendation.target()
         if (candidate != SiteNodes.origin) target = SiteNodes.nodes.find { it.origin == candidate }
     }
-    target?.let { node ->
-        AlertDialog(onDismissRequest = { target = null }, title = { Text("下载节点推荐") },
+    RetainedDialog(target.takeIf { active }) { node, visible ->
+        AlertDialog(visible = visible, onDismissRequest = { target = null }, title = { Text("下载节点推荐") },
             text = { Text("根据公网出口运营商，推荐 ${node.name}。识别由 ipwho.is 提供，可能不准确。仅查询运营商，该第三方可见公网IP，不上传下载链接。切换后请重新选择版本。") },
             confirmButton = { TextButton(onClick = { SiteNodes.selectValidated(node.origin); target = null; onSwitch() }) { Text("切换节点") } },
             dismissButton = { TextButton(onClick = { target = null }) { Text("保持当前节点") } })

@@ -6,6 +6,13 @@ import org.junit.Test
 class DownloadBatchPolicyTest {
     private fun task(status: Int, owned: Boolean = true) = DownloadStatus(-1, "文件", status, 0, 0, 0, null, owned = owned)
 
+    @Test fun apkOpeningOverridesGenericAndIncorrectServerMime() {
+        assertEquals(APK_OPEN_MIME, downloadOpenMime("game.APK", "application/octet-stream", null))
+        assertEquals(APK_OPEN_MIME, downloadOpenMime("update.apk", "application/zip", "application/octet-stream"))
+        assertEquals("application/zip", downloadOpenMime("addon.zip", "application/octet-stream", "application/zip"))
+        assertEquals("application/octet-stream", downloadOpenMime("unknown", "", null))
+    }
+
     @Test fun onlyCompletedOwnedDownloadsWithRecordedFilesAllowFileDeletion() {
         val finished = task(8).copy(uri = "content://media/external/downloads/19")
         assertTrue(finished.canDeleteDownloadedFile())

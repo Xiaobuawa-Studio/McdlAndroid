@@ -38,29 +38,33 @@ import java.util.Locale
 data class PackageOption(val arch: String, val platform: String, val labels: List<String>)
 
 @Composable
-internal fun PackagePicker(section: Section, version: Version, onSelect: (DownloadMeta) -> Unit, onClose: () -> Unit) {
-    CarrierPrompt(onSwitch = onClose)
+internal fun PackagePicker(section: Section, version: Version, visible: Boolean, onSelect: (DownloadMeta) -> Unit, onClose: () -> Unit) {
+    CarrierPrompt(active = visible, onSwitch = onClose)
     var platform by remember { mutableStateOf<PackageOption?>(null) }
-    AlertDialog(onDismissRequest = onClose, title = { Text("${version.version} · 选择${if (platform == null) "平台" else "变体"}") }, text = {
+    AlertDialog(visible = visible, onDismissRequest = onClose, title = { Text("${version.version} · 选择${if (platform == null) "平台" else "变体"}") }, text = {
         Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-            if (platform == null) {
+            AppPageMotion(platform) { selectedPlatform ->
+            Column {
+            if (selectedPlatform == null) {
                 if (version.packages.isEmpty()) Text("暂无可下载包体，请刷新版本后重试。")
                 version.packages.forEach { option -> TextButton(onClick = { platform = option }) { Text(option.platform) } }
             } else {
                 TextButton(onClick = { platform = null }) { Text("重新选择平台") }
-                platform!!.labels.ifEmpty { listOf("") }.forEach { label ->
+                selectedPlatform.labels.ifEmpty { listOf("") }.forEach { label ->
                     TextButton(onClick = { onSelect(DownloadMeta(if (section.route.startsWith("/bds")) "bds" else "be",
-                        if (section == Section.BE_BETA || section == Section.BDS_BETA) "beta" else "stable", version.version, platform!!.arch, label)) }) {
-                        Text("${platform!!.platform} · ${label.ifBlank { "默认包体" }}")
+                        if (section == Section.BE_BETA || section == Section.BDS_BETA) "beta" else "stable", version.version, selectedPlatform.arch, label)) }) {
+                        Text("${selectedPlatform.platform} · ${label.ifBlank { "默认包体" }}")
                     }
                 }
             }
         }
+            }
+            }
     }, confirmButton = {}, dismissButton = { TextButton(onClick = onClose) { Text("取消") } })
 }
 
 @Composable
-internal fun DownloadVerification(meta: DownloadMeta, onClose: () -> Unit, onStarted: () -> Unit) {
+internal fun DownloadVerification(meta: DownloadMeta, visible: Boolean, onClose: () -> Unit, onStarted: () -> Unit) {
     val context = LocalContext.current
     val origin = remember { SiteNodes.origin }
     val scope = rememberCoroutineScope()
@@ -81,7 +85,7 @@ internal fun DownloadVerification(meta: DownloadMeta, onClose: () -> Unit, onSta
         if (required.isEmpty()) permissionsReady = true else launcher.launch(required.toTypedArray())
     }
     LaunchedEffect(Unit) { requestPermissions() }
-    AlertDialog(onDismissRequest = { if (!busy) onClose() }, title = { Text("应用内验证 · ${meta.version}") }, text = {
+    AlertDialog(visible = visible, onDismissRequest = { if (!busy) onClose() }, title = { Text("应用内验证 · ${meta.version}") }, text = {
         Column(Modifier.heightIn(max = 450.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("${meta.arch} · ${meta.label.ifBlank { "默认包体" }}")
             Text("使用应用前台服务下载到 Downloads/Mcdl；离开页面仍继续。通知被拒绝不影响启动，可在系统活动应用中查看服务。")
@@ -90,7 +94,7 @@ internal fun DownloadVerification(meta: DownloadMeta, onClose: () -> Unit, onSta
                 TextButton(onClick = { requestPermissions() }) { Text("授予下载权限") }
             } else if (!busy && error.isEmpty()) key(attempt) {
                 Turnstile(origin) { token ->
-                    if (!busy) {
+                    if (visible && !busy) {
                         busy = true
                         scope.launch {
                             try {
@@ -125,13 +129,13 @@ private fun size(bytes: Long): String = when {
 }
 
 @Composable
-private fun DownloadTransferCard(title: String, status: String, rate: String, progress: Float?, active: Boolean) {
+internal fun DownloadTransferCard(title: String, status: String, rate: String, progress: Float?, active: Boolean, onOpen: (() -> Unit)? = null) {
     // Same Mochi task-card tokens and progress components, but no animated title/status.
     val defaults = ui.feice.mochi.basic.MochiTaskProgressCardDefaults
     val colors = defaults.colors()
     val theme = ui.feice.mochi.theme.MochiTheme
     ui.feice.mochi.basic.MochiSurface(shape = theme.shapes.extraLarge, modifier = Modifier.fillMaxWidth(),
-        color = colors.container, contentColor = colors.title) {
+        color = colors.container, contentColor = colors.title, onClick = onOpen) {
         Column(Modifier.fillMaxWidth().padding(defaults.Padding), verticalArrangement = Arrangement.spacedBy(defaults.Spacing)) {
             Column(verticalArrangement = Arrangement.spacedBy(defaults.DetailSpacing)) {
                 Text(title, color = colors.title, style = theme.textStyles.body, maxLines = 2,
@@ -153,6 +157,14 @@ private fun DownloadTransferCard(title: String, status: String, rate: String, pr
             }
         }
     }
+}
+
+internal const val APK_OPEN_MIME = "application/vnd.android.package-archive"
+
+internal fun downloadOpenMime(title: String, stored: String?, provider: String?): String {
+    val types = listOfNotNull(stored, provider).map { it.substringBefore(';').trim().lowercase(Locale.ROOT) }
+    if (title.trimEnd().endsWith(".apk", ignoreCase = true) || APK_OPEN_MIME in types) return APK_OPEN_MIME
+    return types.firstOrNull { it.isNotEmpty() && it != "application/octet-stream" } ?: "application/octet-stream"
 }
 
 internal fun DownloadStatus.canDeleteDownloadedFile(): Boolean =
@@ -184,15 +196,65 @@ fun DownloadPage(onRetry: (DownloadMeta) -> Unit) {
     val chosen = downloads.filter { it.id in selection }
     val single = chosen.singleOrNull()
 
-    fun openFile(item: DownloadStatus) {
-        try {
-            val (uri, mime) = DownloadStore.content(context, item)
-            check(uri.scheme == "content")
-            context.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, mime); clipData = ClipData.newRawUri("下载文件", uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            })
-        } catch (_: RuntimeException) { Toast.makeText(context, "文件不可用或没有可打开此格式的应用。", Toast.LENGTH_LONG).show() }
+    var awaitingInstallPermission by androidx.compose.runtime.saveable.rememberSaveable { mutableLongStateOf(0L) }
+    var opening by remember { mutableStateOf(false) }
+
+    fun openFile(item: DownloadStatus, promptPermission: Boolean = true) {
+        if (opening || item.status != DownloadManager.STATUS_SUCCESSFUL) return
+        opening = true
+        scope.launch {
+            try {
+                val (uri, mime) = withContext(Dispatchers.IO) {
+                    val (uri, storedMime) = DownloadStore.content(context, item)
+                    check(uri.scheme == "content")
+                    val resolved = downloadOpenMime(item.title, storedMime, context.contentResolver.getType(uri))
+                    context.contentResolver.openFileDescriptor(uri, "r")?.use { }
+                        ?: throw java.io.FileNotFoundException()
+                    uri to resolved
+                }
+                val apk = mime == APK_OPEN_MIME
+                if (apk && !context.packageManager.canRequestPackageInstalls()) {
+                    if (promptPermission) {
+                        awaitingInstallPermission = item.id
+                        try {
+                            context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                android.net.Uri.parse("package:${context.packageName}")))
+                            Toast.makeText(context, "允许本应用安装未知应用后返回", Toast.LENGTH_LONG).show()
+                        } catch (e: RuntimeException) {
+                            awaitingInstallPermission = 0L
+                            Toast.makeText(context, "请在系统设置中允许本应用安装未知应用，再点击安装。", Toast.LENGTH_LONG).show()
+                        }
+                    } else Toast.makeText(context, "未授予安装权限，未启动安装。", Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+                context.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mime)
+                    clipData = ClipData.newRawUri("下载文件", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                })
+            } catch (e: CancellationException) { throw e }
+            catch (_: android.content.ActivityNotFoundException) {
+                Toast.makeText(context, if (downloadOpenMime(item.title, item.mime, null) == APK_OPEN_MIME)
+                    "系统安装器不可用，请检查系统应用。" else "没有可打开此格式的应用。", Toast.LENGTH_LONG).show()
+            } catch (_: java.io.FileNotFoundException) {
+                Toast.makeText(context, "文件不存在或已被移动，请重新下载。", Toast.LENGTH_LONG).show()
+            } catch (_: SecurityException) {
+                Toast.makeText(context, "无法读取文件或启动安装，请检查文件和安装权限。", Toast.LENGTH_LONG).show()
+            } catch (_: Exception) {
+                Toast.makeText(context, "无法打开该下载文件。", Toast.LENGTH_LONG).show()
+            } finally { opening = false }
+        }
+    }
+
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        val id = awaitingInstallPermission
+        if (id != 0L) {
+            awaitingInstallPermission = 0L
+            scope.launch {
+                val item = withContext(Dispatchers.IO) { runCatching { DownloadStore.query(context).firstOrNull { it.id == id } }.getOrNull() }
+                if (item != null) openFile(item, promptPermission = false)
+            }
+        }
     }
 
     fun runBatch(action: DownloadBatchAction, requested: Set<Long>, deleteFiles: Set<Long> = emptySet()) {
@@ -257,10 +319,10 @@ fun DownloadPage(onRetry: (DownloadMeta) -> Unit) {
             catch (_: Exception) { error = "无法读取下载记录，请稍后重试。" }
         }
     }
-    pending?.let { (action, requested) ->
+    RetainedDialog(pending) { (action, requested), visible ->
         val fileIds = downloads.filter { it.id in requested && it.canDeleteDownloadedFile() }.mapTo(linkedSetOf()) { it.id }
         var deleteFile by remember(action, requested) { mutableStateOf(false) }
-        AlertDialog(onDismissRequest = { pending = null }, title = { Text("${action.label} ${requested.size} 项？") }, text = {
+        AlertDialog(visible = visible, onDismissRequest = { pending = null }, title = { Text("${action.label} ${requested.size} 项？") }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (action == DownloadBatchAction.Cancel) Text("取消所选下载并清理未完成的文件，记录仍保留。")
                 else {
@@ -300,7 +362,9 @@ fun DownloadPage(onRetry: (DownloadMeta) -> Unit) {
                         }) { Text("${action.label} (${eligible.size})") }
                     }
                     if (single?.status == DownloadManager.STATUS_SUCCESSFUL)
-                        TextButton(enabled = !busy, onClick = { openFile(single) }) { Text("打开文件") }
+                        TextButton(enabled = !busy && !opening, onClick = { openFile(single) }) {
+                            Text(if (downloadOpenMime(single.title, single.mime, null) == APK_OPEN_MIME) "安装 APK" else "打开文件")
+                        }
                     val meta = single?.takeUnless { it.active }?.meta?.takeUnless { it.cat == "app" }
                     if (meta != null) TextButton(enabled = !busy, onClick = { onRetry(meta) }) { Text("重新验证下载") }
                 }
@@ -339,7 +403,8 @@ fun DownloadPage(onRetry: (DownloadMeta) -> Unit) {
                                 if (item.owned && !completed) append("\n额外重试 ${item.currentRetry}/${item.retryLimit} 次")
                             }, rate = "${size(item.bytes)} / ${if (item.total > 0) size(item.total) else "未知大小"}" +
                                 if (item.active) " · ${size(item.speed)}/s" else "",
-                            active = item.active
+                            active = item.active,
+                            onOpen = if (completed && !busy && !opening) ({ openFile(item) }) else null
                         )
                     }
                 }
