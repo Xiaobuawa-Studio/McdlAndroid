@@ -5,35 +5,40 @@
 - 网站：https://mcdl.xbu.hk
 - 工具站：https://mctool.xbu.hk
 - 仓库：https://github.com/SSS6r6r6SSS/McdlAndroid
-- 当前源码版本：**1.7**（`versionCode = 11`）
+- 当前源码版本：**1.8.5**（`versionCode = 24`，FRP 配置自动保存版）
 - 应用包名：`hk.xbu.mcdl`
 - 系统要求：**Android 8.0 / API 26 及以上**
 
 ## 功能
 
-- 浏览和搜索 BE 正式版、测试版，以及 BDS 正式版、测试版。
-- 按平台、架构及包体类型选择下载，下载前在应用内完成人机验证。
-- 应用内下载中心，支持进度查看、暂停、继续、取消和失败重试。
-- 下载设置，包括并发线程、重试参数和自定义保存位置。
-- 读取网站公开公告、关于信息、联系方式与评论，支持验证后发表评论、回复。
-- 检查 App 新版本。
-- 在设置中选择主站公布的可信节点，切换前检查可用性；已有下载保留创建时的节点信息。
-- 客户端、服务端列表顶部提供对应的实用工具入口，网页在应用内打开。
-- 工具页支持文件选择及导出保存，适用于 `level.dat`、`server.properties` 等编辑操作。
-- 关于页面底部展示 App 备案号：**粤ICP备2026092731号-2A**。
+- **版本库**：浏览和搜索 BE 客户端、BDS 服务端的正式版和测试版；按平台、架构及包体类型选择下载，下载前在应用内完成人机验证。
+- **下载中心**：查看传输量和速度，支持暂停、继续、取消和失败重试；支持勾选、全选、反选和按状态批量操作。删除记录时可选择是否同时删除文件，默认保留文件；点按已下载的 APK 可打开系统安装确认。
+- **下载和站点设置**：可配置下载并发数、重试和保存位置，并切换主站公布的可信节点；已有任务不因节点切换而改写下载地址。
+- **App 更新**：启动时检查新版本，可进入下载中心、取消本次提示或忽略该版本，不会自动安装。
+- **界面**：使用 Mochi Compose 的 iOS `Frosted` 毛玻璃样式，支持浅色、深色和跟随系统。Android 12 及以上可选择五组壁纸取色配色。
+- **工具**：独立工具页提供一秒心算、闪灯反应、数字风暴、客户端／服务端实用工具及 MCNav。MCNav 站内链接在 App 内打开，站外链接交给系统浏览器。
+- **端口转发**：支持 TCP、UDP 或同端口双协议；默认仅监听回环地址，开放局域网监听需确认，不修改路由器设置。
+- **FRP 客户端**：支持同一 `frps` 配置多条隧道；运行库按需下载、校验和加载，安装包不内置运行库。可使用自定义镜像，停止后可单独清除运行库，不删除配置。
+- **站点互动**：查看公告、关于信息、联系方式和评论，支持验证后发表评论、回复。关于页展示 App 备案号 **粤ICP备2026092731号-2A**。
 
-> 工具页面需要联网及可用的 Android System WebView。文件选择和保存使用系统文档界面；当前工具文件导出上限为 16 MiB。非 HTTPS 协议的外部应用跳转会被阻止。
+> 网页工具需要联网及可用的 Android System WebView。`level.dat`、`server.properties` 等工具文件通过系统界面选择或保存，单次导出上限为 16 MiB。
+
+### FRP 配置
+
+- 基础表单和原始 TOML 编辑器双向同步；高级字段单独折叠。导入文件须为 UTF-8，最多 128 KiB；经表单回写时会重新排版，不保留原注释。
+- 隧道名在启动或导出前必填。有效配置自动保存，语法无效的 TOML 不会覆盖上一次有效配置；仅勾选令牌输入框下方的「记住令牌」才持久化 `auth.token`，并由 Android Keystore 保护。
+- 可复制运行日志，令牌内容会被遮蔽；日志区分服务端连接和隧道建立，并显示启动或端口占用错误。
 
 ## 技术栈
 
-Kotlin、Jetpack Compose、Material 3、Android WebView、OkHttp、Kotlin Coroutines、Coil、Markwon、JUnit。
+Kotlin 2.3.21、Jetpack Compose、Mochi Compose iOS 0.6.6（`Frosted`）、Android WebView、OkHttp、Kotlin Coroutines、Coil、Markwon、Tomlj、JUnit。
 
 ## 开发环境
 
-- 支持当前 Android Gradle Plugin 的 Android Studio。
+- 支持 Android Gradle Plugin 8.13.2 的 Android Studio。
 - **JDK 17**（项目使用 Java 17 工具链）。
-- Android SDK Platform 35 及相应构建工具。
-- Gradle 8.9，优先使用仓库自带的 Gradle Wrapper。
+- Android SDK Platform **36**（`compileSdk = 36`、`targetSdk = 35`、`minSdk = 26`）。
+- Gradle **8.13**，优先使用仓库自带的 Gradle Wrapper。
 
 首次构建需要联网下载 Gradle 和依赖；仅在依赖缓存齐全时使用 `--offline`。
 
@@ -120,7 +125,7 @@ app/
     java/hk/xbu/mcdl/    # 原生页面、网络、验证、下载与工具页
     res/                # 图标、主题和文件访问配置
     AndroidManifest.xml
-  src/test/             # 下载协议、文件传输和节点测试
+  src/test/             # 下载、节点、App 更新、壁纸配色、工具、端口转发和 FRP 的单元测试
 gradle/wrapper/         # Gradle Wrapper
 build.gradle.kts
 settings.gradle.kts
@@ -133,12 +138,15 @@ gradlew.bat
 
 | 文件 | 作用 |
 | --- | --- |
-| `MainActivity.kt` | 导航、首页、版本列表与关于页面 |
-| `SiteNodes.kt` | 可信节点解析与选择 |
-| `Verification.kt` | 公开接口及人机验证流程 |
+| `MainActivity.kt` / `GlassTheme.kt` | 底栏导航、版本列表、关于、主题和转场 |
+| `SettingsPage.kt` | 设置与 App 更新流程 |
+| `SiteNodes.kt` / `Verification.kt` | 可信节点与人机验证 |
+| `DownloadPage.kt` / `DownloadStore.kt` | 下载界面、批量操作与任务记录 |
 | `DownloadService.kt` / `FileTransfer.kt` | 后台下载与文件传输 |
-| `DownloadStore.kt` / `DownloadSettings.kt` | 下载状态和设置 |
-| `ToolBrowser.kt` | 应用内工具网页、导航及文件导入导出 |
+| `FocusToolsPage.kt` / `ToolBrowser.kt` | 专注小游戏、应用内网页工具与文件导入导出 |
+| `RelayTool.kt` / `PortRelayService.kt` | TCP／UDP 端口转发与前台服务 |
+| `FrpTool.kt` / `FrpToml.kt` / `FrpStructuredFields.kt` | FRP 配置界面、TOML 解析与表单双向转换 |
+| `FrpRuntime.kt` / `FrpArchive.kt` / `FrpSecrets.kt` | FRP 运行库管理、归档校验与配置保护 |
 
 ## 网络与数据
 
@@ -150,7 +158,9 @@ gradlew.bat
 
 ## 验证状态
 
-1.7 发布构建已通过 `testReleaseUnitTest`、`lintRelease` 和 `assembleRelease`，现有 26 项单元测试通过。这些测试不等于工具网页的真机端到端验证；内嵌网页交互、文件选择与导出、不同 WebView 版本及真实网络下载仍需在设备上验收。
+1.8.5 的 FRP 配置自动保存版已通过 51 项单元测试。此前已在 Android 12 ARM64 真机验证 FRP 运行库下载、TCP 隧道往返及停止后释放端口；独立端口转发的 TCP 和 UDP 均已真机验证。FRP 的 UDP、多隧道并发、端口占用提示和重启后的配置恢复仍待专项真机复测。
+
+**已知问题**：在原始 TOML 输入框内快速上下滑动，触顶或触底时可能带动外层页面滚动。
 
 ## 反馈
 
